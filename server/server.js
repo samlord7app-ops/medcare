@@ -192,6 +192,9 @@ function loadTenant(meta) {
 }
 elders.forEach(loadTenant);
 const label = (T) => T.meta.label || '長輩';
+// 系統狀態（給管理頁看）：啟動時間、排程最後執行時間、今天發出的通知數
+const stats = { startedAt: new Date().toISOString(), lastTickAt: null, day: '', push: 0, pushFail: 0, line: 0, lineFail: 0 };
+const countStat = (k, n = 1) => { const d = new Date().toLocaleDateString('sv'); if (stats.day !== d) Object.assign(stats, { day: d, push: 0, pushFail: 0, line: 0, lineFail: 0 }); stats[k] += n; };
 const privacyUrl = () => `${cfg.publicUrl || ''}/privacy`;
 const PRIVACY_SHORT = () => [
   '【隱私說明與免責聲明（重點）】',
@@ -227,8 +230,9 @@ async function pushTo(T, role, payload) {
   await Promise.all(targets.map(async (s) => {
     try {
       await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role}` }), { TTL: 3600, urgency: 'high' });
-      sent++;
+      sent++; countStat('push');
     } catch (err) {
+      countStat('pushFail');
       if (err.statusCode === 404 || err.statusCode === 410) {
         T.subs = T.subs.filter((x) => x !== s);   // 訂閱已失效（解除安裝、清除資料）
         writeJSON(subsFile(T.meta.id), T.subs);
@@ -248,6 +252,7 @@ async function lineCall(apiPath, body) {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.lineToken}` },
       body: JSON.stringify(body),
     });
+    if (apiPath.includes('/push')) countStat(r.ok ? 'line' : 'lineFail');
     if (!r.ok) console.warn('LINE API 錯誤', r.status, await r.text());
     return r.ok;
   } catch (e) { console.warn('LINE 連線失敗', e.message); return false; }
@@ -617,6 +622,37 @@ async function parsePrescriptionAI(imageB64, mime) {
   return { medications: meds, lines };
 }
 
+// ---------- 系統狀態：LINE 本月用量（向 LINE 查詢，快取 10 分鐘） ----------
+let quotaCache = { at: 0, data: null };
+async function lineQuota() {
+  if (!cfg.lineToken) return null;
+  if (Date.now() - quotaCache.at < 600000 && quotaCache.data) return quotaCache.data;
+  try {
+    const get = async (p2) => { const r = await fetch(cfg.lineApi + p2, { headers: { Authorization: `Bearer ${cfg.lineToken}` }, signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error(`LINE ${r.status}`); return r.json(); };
+    const [q, c] = await Promise.all([get('/v2/bot/message/quota'), get('/v2/bot/message/quota/consumption')]);
+    quotaCache = { at: Date.now(), data: { limit: q.type === 'limited' ? q.value : null, used: c.totalUsage ?? null } };
+  } catch (e) { quotaCache = { at: Date.now(), data: { error: e.message } }; }
+  return quotaCache.data;
+}
+async function systemStatus() {
+  const mem = process.memoryUsage();
+  return {
+    now: new Date().toISOString(),
+    startedAt: stats.startedAt,
+    uptimeSec: Math.round(process.uptime()),
+    lastTickAt: stats.lastTickAt,
+    tickMs: cfg.tickMs,
+    memoryMB: Math.round(mem.rss / 1048576),
+    storage: storage.getStatus(),
+    onRender: !!process.env.RENDER,
+    push: { enabled: !!webpush },
+    today: { day: stats.day, push: stats.push, pushFail: stats.pushFail, line: stats.line, lineFail: stats.lineFail },
+    line: cfg.lineToken && cfg.lineSecret ? { enabled: true, quota: await lineQuota() } : { enabled: false },
+    elders: tenants.size,
+    pendingRequests: requests.filter((r) => r.status === 'pending').length,
+  };
+}
+
 // ---------- 管理：新增／改代稱／換存取碼／刪除長輩 ----------
 function elderSummary(T, base) {
   const k = encodeURIComponent(T.meta.accessKey);
@@ -724,6 +760,7 @@ async function handleAdmin(req, res, p) {
       adminLine: { code: fileCfg.adminLineCode, bound: fileCfg.adminLineUsers.length },
     });
   }
+  if (p === '/api/admin/status' && req.method === 'GET') return send(res, 200, await systemStatus());
   if (p === '/api/admin/elders' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const T = createElder(body.label);
@@ -976,6 +1013,6 @@ server.listen(cfg.port, () => {
   if (cfg.lineToken && cfg.lineSecret) console.log(`  LINE：已設定（只發漏服通知），Webhook 網址 ${base}/api/line/webhook`);
   if (!cfg.publicUrl) console.log('\n  手機要收推播需 https：另開終端機執行 cloudflared tunnel --url http://localhost:' + cfg.port + '\n');
 });
-const tickAll = () => tenants.forEach((T) => { tick(T).catch((e) => console.warn('排程錯誤', label(T), e.message)); });
+const tickAll = () => { stats.lastTickAt = new Date().toISOString(); tenants.forEach((T) => { tick(T).catch((e) => console.warn('排程錯誤', label(T), e.message)); }); };
 setInterval(tickAll, cfg.tickMs);
 setTimeout(tickAll, 1000);

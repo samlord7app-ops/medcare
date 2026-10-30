@@ -21,6 +21,8 @@ const PREFIX = (process.env.MEDCARE_STORE_PREFIX || 'medcare') + ':';
 // 固定的檔案；另外每位長輩有 e-<id>-store.json、e-<id>-subs.json（從 elders.json 讀出名單）
 const GLOBAL_FILES = ['config.json', 'vapid.json', 'elders.json', 'line.json', 'requests.json', 'store.json', 'subs.json'];
 const okName = (f) => /^[\w.-]+\.json$/.test(f);
+// 給管理頁「系統狀態」看的備份狀況
+const status = { enabled: false, pulledAt: null, pulledFiles: 0, lastOkAt: null, lastErrorAt: null, lastError: '', pending: 0 };
 
 async function redis(body, sub = '') {
   const r = await fetch(URL_ + sub, {
@@ -56,6 +58,7 @@ async function pull(dataDir) {
       try { ids = JSON.parse(fs.readFileSync(path.join(dataDir, 'elders.json'), 'utf8')).map((e) => e.id).filter((id) => /^[\w-]+$/.test(id)); } catch (e) {}
       n += await getAll(ids.flatMap((id) => [`e-${id}-store.json`, `e-${id}-subs.json`]));
       console.log(`雲端備份：已從 Upstash 讀回 ${n} 個檔案`);
+      status.pulledAt = new Date().toISOString(); status.pulledFiles = n;
       return true;
     } catch (e) {
       lastErr = e;
@@ -77,8 +80,10 @@ async function flush() {
   pending.clear();
   try {
     await redis(batch.map(([f, text]) => (text === null ? ['DEL', PREFIX + f] : ['SET', PREFIX + f, text])), '/pipeline');
+    status.lastOkAt = new Date().toISOString();
   } catch (e) {
     console.warn('雲端備份：上傳失敗，稍後重試', e.message);
+    status.lastErrorAt = new Date().toISOString(); status.lastError = e.message;
     batch.forEach(([f, text]) => { if (!pending.has(f)) pending.set(f, text); });
     if (!timer) timer = setTimeout(flush, 10000);
   }
@@ -101,4 +106,6 @@ const onExit = async () => {
 };
 if (enabled) { process.on('SIGTERM', onExit); process.on('SIGINT', onExit); }
 
-module.exports = { enabled, pull, save, remove, flush };
+status.enabled = enabled;
+const getStatus = () => ({ ...status, pending: pending.size });
+module.exports = { enabled, pull, save, remove, flush, getStatus };

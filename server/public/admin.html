@@ -52,6 +52,15 @@
   .actions p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
   .note { background: var(--amber-soft); color: var(--amber); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
   .err { background: var(--red-soft); color: var(--red); border-radius: 12px; padding: 10px 12px; font-weight: 700; }
+  .st { display:grid; grid-template-columns: 22px 1fr; gap: 2px 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .st:first-child { border-top: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 7px; background: var(--muted); }
+  .dot.ok { background: #16a34a; } .dot.warn { background: #f59e0b; } .dot.bad { background: #dc2626; }
+  .st b { color: var(--ink); } .st small { grid-column: 2; color: var(--muted); font-size: 13px; }
+  .bar { grid-column: 2; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 4px; }
+  .bar i { display: block; height: 100%; background: #16a34a; }
+  .links { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .links a { font-size: 13px; font-weight: 700; color: var(--blue); background: var(--blue-soft); padding: 4px 10px; border-radius: 999px; text-decoration: none; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-weight: 700; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
   @media (max-width: 520px) { .elder-head { flex-direction: column; } .link { flex-direction: column; } }
@@ -68,6 +77,10 @@
   </div>
 
   <div id="app" hidden>
+    <div class="card" id="statusCard">
+      <div class="row" style="justify-content:space-between"><div class="label" style="margin:0">系統狀態</div><button id="refreshStatus">重新整理</button></div>
+      <div id="status" class="sub" style="margin:8px 0 0">讀取中…</div>
+    </div>
     <div class="card">
       <div class="label" style="margin-top:0">新增長輩</div>
       <div class="row">
@@ -212,8 +225,53 @@
     });
   }
 
+  // ---- 系統狀態 ----
+  const ago = (iso) => { if (!iso) return ''; const s2 = Math.round((Date.now() - new Date(iso)) / 1000); if (s2 < 60) return `${s2} 秒前`; if (s2 < 3600) return `${Math.round(s2 / 60)} 分鐘前`; if (s2 < 86400) return `${Math.round(s2 / 3600)} 小時前`; return `${Math.round(s2 / 86400)} 天前`; };
+  const dur = (sec) => { const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60); return d ? `${d} 天 ${h} 小時` : h ? `${h} 小時 ${m} 分鐘` : `${m} 分鐘`; };
+  const row = (level, title, detail, extra = '') => `<div class="st"><span class="dot ${level}"></span><b>${title}</b>${detail ? `<small>${detail}</small>` : ''}${extra}</div>`;
+  async function loadStatus() {
+    try {
+      const st = await api('/api/admin/status');
+      const rows = [];
+      rows.push(row('ok', `伺服器運作中，已連續運作 ${dur(st.uptimeSec)}`, `上次啟動：${new Date(st.startedAt).toLocaleString('zh-TW')}（重新部署或 Render 自動重開都會重新計算）`));
+      const tickOk = st.lastTickAt && Date.now() - new Date(st.lastTickAt) < st.tickMs * 2 + 30000;
+      rows.push(row(tickOk ? 'ok' : 'bad', tickOk ? '提醒排程正常' : '提醒排程沒有在跑', st.lastTickAt ? `最後檢查：${ago(st.lastTickAt)}（每 ${Math.round(st.tickMs / 1000)} 秒檢查一次）` : '還沒執行過'));
+      const sg = st.storage;
+      if (!sg.enabled) rows.push(row(st.onRender ? 'bad' : 'warn', '雲端備份未設定', st.onRender ? 'Render 重開會清空資料！請設定 UPSTASH_REDIS_REST_URL／TOKEN' : '本機執行，資料存在 data/ 資料夾'));
+      else {
+        const errNewer = sg.lastErrorAt && (!sg.lastOkAt || sg.lastErrorAt > sg.lastOkAt);
+        rows.push(row(errNewer ? 'bad' : 'ok', errNewer ? '雲端備份上傳失敗' : '雲端備份（Upstash）正常',
+          errNewer ? `${ago(sg.lastErrorAt)}：${esc(sg.lastError)}（會自動重試）` : `${sg.lastOkAt ? `最後備份：${ago(sg.lastOkAt)}` : '啟動後還沒有新的變更'}；啟動時讀回 ${sg.pulledFiles} 個檔案${sg.pending ? `；${sg.pending} 個等待上傳` : ''}`));
+      }
+      rows.push(row(st.push.enabled ? 'ok' : 'bad', st.push.enabled ? '手機推播已啟用' : '手機推播未啟用', `今天已送出 ${st.today.push} 則${st.today.pushFail ? `，失敗 ${st.today.pushFail} 則（長輩可能關掉通知或刪了 App）` : ''}`));
+      if (!st.line.enabled) rows.push(row('warn', 'LINE 未設定', '漏服只會用手機通知家屬'));
+      else {
+        const q = st.line.quota || {};
+        if (q.error) rows.push(row('warn', 'LINE 已連線，但查不到本月用量', esc(q.error)));
+        else {
+          const pct = q.limit ? Math.min(100, Math.round(q.used / q.limit * 100)) : 0;
+          const level = q.limit && pct >= 90 ? 'bad' : q.limit && pct >= 70 ? 'warn' : 'ok';
+          rows.push(row(level, `LINE 本月已用 ${q.used ?? '?'}${q.limit ? ` / ${q.limit} 則（剩 ${Math.max(0, q.limit - q.used)} 則）` : ' 則'}`,
+            `今天送出 ${st.today.line} 則${st.today.lineFail ? `，失敗 ${st.today.lineFail} 則` : ''}；每月 1 號重新計算，回覆不算`,
+            q.limit ? `<div class="bar"><i style="width:${pct}%;background:${level === 'bad' ? '#dc2626' : level === 'warn' ? '#f59e0b' : '#16a34a'}"></i></div>` : ''));
+        }
+      }
+      rows.push(row(st.memoryMB < 400 ? 'ok' : 'warn', `記憶體 ${st.memoryMB} MB / 512 MB`, st.memoryMB < 400 ? '' : '接近免費方案上限'));
+      rows.push(row(st.pendingRequests ? 'warn' : 'ok', `照顧 ${st.elders} 位長輩`, st.pendingRequests ? `${st.pendingRequests} 筆 LINE 申請等待處理` : '沒有待處理的申請'));
+      $('status').innerHTML = rows.join('') + `<div class="links">
+        <a href="https://uptime.betterstack.com" target="_blank" rel="noopener">Better Stack</a>
+        <a href="https://dashboard.uptimerobot.com" target="_blank" rel="noopener">UptimeRobot</a>
+        <a href="https://console.upstash.com" target="_blank" rel="noopener">Upstash</a>
+        <a href="https://dashboard.render.com" target="_blank" rel="noopener">Render</a>
+        <a href="https://manager.line.biz" target="_blank" rel="noopener">LINE 後台</a></div>
+        <p class="sub" style="margin:8px 0 0">「今天送出」從伺服器上次啟動後開始算。伺服器是否一直醒著、可用率，請到 Better Stack／UptimeRobot 查看。</p>`;
+    } catch (e) { if (e.message !== '401') $('status').textContent = '讀取失敗：' + e.message; }
+  }
+  $('refreshStatus').onclick = loadStatus;
+
   async function load() {
     if (!KEY) return showLogin();
+    loadStatus();
     try { render(await api('/api/admin/elders')); } catch (e) { if (e.message !== '401') $('error').innerHTML = `<div class="err">載入失敗：${esc(e.message)}</div>`; }
   }
   $('addBtn').onclick = async () => {
