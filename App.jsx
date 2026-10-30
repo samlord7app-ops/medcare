@@ -1,0 +1,2592 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+
+/* =========================================================================
+ * 智慧用藥提醒 App（高齡版＋家屬版）
+ * - 高齡版：早中晚定時提醒（聲音＋視覺）、藥品注意事項、漏服偵測、仿單查詢
+ * - 家屬版：用藥紀錄、手動提醒（App 通知＋聲音）、藥品管理、設定
+ * - 硬體：透過 WebSocket 連到 Processing，再由 Processing 以序列埠連 Arduino
+ * 原型階段：兩端資料以 localStorage + BroadcastChannel 同步（同一台電腦開兩個分頁）
+ * 正式上線時，把 useSharedData 換成 Firebase / 自架後端即可。
+ * ========================================================================= */
+
+// ---------- Icons（沿用原版） ----------
+const BellIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>;
+const PillIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>;
+const SettingsIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>;
+const CheckCircleIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>;
+const WarningIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>;
+const PhoneIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" /></svg>;
+const LockIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>;
+const UserIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>;
+const XIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>;
+const MicrophoneIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" /></svg>;
+const SearchIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>;
+const PlusIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>;
+const TrashIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>;
+// 新增圖示
+const ClockIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>;
+const WaterIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3c3 4 6 7.5 6 11a6 6 0 11-12 0c0-3.5 3-7 6-11z" /></svg>;
+const VolumeIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /></svg>;
+const SendIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>;
+const ChartIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>;
+const EditIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>;
+const BoltIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>;
+const CameraIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" /></svg>;
+const HomeIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>;
+
+const ToggleSwitch = ({ checked, onChange }) => (
+  <div className={`w-14 h-8 flex items-center rounded-full p-1 cursor-pointer transition-colors shrink-0 ${checked ? 'bg-blue-500' : 'bg-gray-300'}`} onClick={onChange}>
+    <div className={`bg-white w-6 h-6 rounded-full shadow-md transform transition-transform ${checked ? 'translate-x-6' : 'translate-x-0'}`}></div>
+  </div>
+);
+
+// ---------- 常數與工具 ----------
+const SLOTS = [
+  { key: 'morning', label: '早上', short: '早', card: 'bg-amber-50 border-amber-300', text: 'text-amber-700', solid: 'bg-amber-500' },
+  { key: 'noon', label: '中午', short: '中', card: 'bg-sky-50 border-sky-300', text: 'text-sky-700', solid: 'bg-sky-500' },
+  { key: 'evening', label: '晚上', short: '晚', card: 'bg-indigo-50 border-indigo-300', text: 'text-indigo-700', solid: 'bg-indigo-500' },
+];
+const DEFAULT_SLOT_TIMES = { morning: '08:00', noon: '12:30', evening: '18:30' };
+const MEAL_OPTIONS = ['飯後', '飯前', '隨餐', '睡前', '不限'];
+const CALL_PRESETS = ['該吃藥囉！', '記得配一杯溫開水', '記得量血壓', '有空打電話給我'];
+const STORAGE_KEY = 'medcare-data-v1';
+
+const pad = (n) => String(n).padStart(2, '0');
+const dateKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toMin = (s) => { const [h, m] = String(s || '0:0').split(':').map(Number); return h * 60 + m; };
+const nowMin = (d = new Date()) => d.getHours() * 60 + d.getMinutes();
+const fmtTime = (iso) => { if (!iso) return ''; const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fmtDateTime = (iso) => { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${fmtTime(iso)}`; };
+const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36);
+const slotOf = (k) => SLOTS.find((s) => s.key === k);
+// 有設定服用期間（處方箋天數）的藥，只在期間內提醒
+const medActive = (m, day = dateKey()) => (!m.startDate || day >= m.startDate) && (!m.endDate || day <= m.endDate);
+const medsForSlot = (meds, k, day = dateKey()) => meds.filter((m) => (m.slots || []).includes(k) && medActive(m, day));
+const WEEKDAY = '日一二三四五六';
+const greeting = (d = new Date()) => { const h = d.getHours(); return h < 5 ? '晚安' : h < 11 ? '早安' : h < 14 ? '午安' : h < 18 ? '下午好' : '晚安'; };
+const addEvent = (events, e) => [{ id: uid(), at: new Date().toISOString(), ...e }, ...(events || [])].slice(0, 200);
+
+
+// ---------- 補藥：藥量追蹤、慢箋領藥日、藥盒補充 ----------
+// 每種藥可記「剩幾顆」（stock），長輩每吃一次自動扣；剩下不到 N 天份就提醒家屬補藥。
+// 慢箋可填「下次領藥日」（nextPickup）；實體藥盒可記「上次補充日」，到期前提醒家屬補藥盒。
+const parseDoseNum = (dose) => {
+  const s = String(dose || '');
+  if (/半/.test(s)) return 0.5;
+  const f = s.match(/(\d+)\s*\/\s*(\d+)/);
+  if (f) return Number(f[1]) / Number(f[2]);
+  const n = s.match(/\d+(\.\d+)?/);
+  return n ? Number(n[0]) : 1;
+};
+const hasStock = (m) => m.stock !== undefined && m.stock !== null && m.stock !== '' && !Number.isNaN(Number(m.stock));
+const medPerDay = (m) => parseDoseNum(m.dose) * (m.slots || []).length;
+const stockDaysLeft = (m) => { const pd = medPerDay(m); return pd > 0 ? Math.floor(Number(m.stock) / pd) : Infinity; };
+const daysBetween = (a, b) => Math.round((new Date(`${b}T00:00:00`) - new Date(`${a}T00:00:00`)) / 86400000);
+const shiftDay = (day, n) => { const d = new Date(`${day}T00:00:00`); d.setDate(d.getDate() + n); return dateKey(d); };
+const mdText = (day) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
+const fmtQty = (n) => String(Math.round(Number(n) * 100) / 100);
+
+// 吃完一次：這個時段每種有記數量的藥，扣掉每次劑量
+const consumeStock = (meds, slotKey, day = dateKey()) => (meds || []).map((m) => (
+  (m.slots || []).includes(slotKey) && medActive(m, day) && hasStock(m)
+    ? { ...m, stock: Math.max(0, Math.round((Number(m.stock) - parseDoseNum(m.dose)) * 100) / 100) }
+    : m));
+
+// 目前需要補藥的項目
+const computeRefill = (data, day = dateKey()) => {
+  const out = [];
+  const alertDays = Number(data.settings?.refillAlertDays ?? 3);
+  (data.meds || []).forEach((m) => {
+    if (m.endDate && day > m.endDate) return;            // 已吃完的療程不用補
+    if (hasStock(m) && (m.slots || []).length) {
+      const left = stockDaysLeft(m);
+      const untilEnd = m.endDate ? daysBetween(day, m.endDate) + 1 : Infinity;
+      if (left <= alertDays && left < untilEnd) {
+        out.push({ key: `stock-${m.id}`, type: 'stock', medId: m.id, name: m.name, daysLeft: left,
+          text: Number(m.stock) <= 0 ? `${m.name} 已經吃完了` : `${m.name} 剩 ${fmtQty(m.stock)} 顆，約 ${left} 天份` });
+      }
+    }
+    if (m.nextPickup) {
+      const d = daysBetween(day, m.nextPickup);
+      if (d <= alertDays) {
+        out.push({ key: `pickup-${m.id}-${m.nextPickup}`, type: 'pickup', medId: m.id, name: m.name,
+          text: d < 0 ? `${m.name} 的領藥日 ${mdText(m.nextPickup)} 已經過了` : d === 0 ? `${m.name} 今天要領藥` : `${m.name} 再 ${d} 天要領藥（${mdText(m.nextPickup)}）` });
+      }
+    }
+  });
+  const pb = data.settings?.pillbox;
+  if (pb?.enabled) {
+    if (!pb.lastRefill) out.push({ key: 'pillbox-new', type: 'pillbox', text: '還沒記錄藥盒補充日期' });
+    else {
+      const due = shiftDay(pb.lastRefill, Number(pb.days || 7));
+      const d = daysBetween(day, due);
+      if (d <= Number(pb.alertBefore ?? 1)) out.push({ key: `pillbox-${pb.lastRefill}`, type: 'pillbox', due, text: d <= 0 ? '藥盒的藥吃完了，該補藥盒了' : `藥盒再 ${d} 天要補（${mdText(due)}）` });
+    }
+  }
+  return out;
+};
+// 每個項目每天最多通知一次，只在 8:00–21:00 通知
+const dueRefillNotices = (data, now = new Date()) => {
+  const h = now.getHours();
+  if (h < 8 || h >= 21) return [];
+  const today = dateKey(now);
+  return computeRefill(data, today).filter((r) => r.type !== 'pillbox' || r.key !== 'pillbox-new').filter((r) => (data.refillNotified || {})[r.key] !== today);
+};
+
+// 同一時段藥品之間的「不可併用」檢查（家屬填寫的清單互相比對）
+const findConflicts = (meds) => {
+  const out = [];
+  meds.forEach((a) => (a.avoid || []).forEach((word) => {
+    meds.forEach((b) => {
+      if (a.id !== b.id && word && (b.name.includes(word) || (b.ingredient || '').includes(word))) {
+        out.push(`${a.name} 不宜與 ${b.name} 同時服用`);
+      }
+    });
+  }));
+  return [...new Set(out)];
+};
+
+// 把一顆藥的注意事項組成語音文字
+const medSpeech = (m) => {
+  const parts = [`${m.name}，${m.dose || ''}，${m.meal && m.meal !== '不限' ? m.meal + '服用' : ''}`];
+  if (m.withWater) parts.push('請配一杯溫開水');
+  if (m.avoid?.length) parts.push(`不可以跟 ${m.avoid.join('、')} 一起吃`);
+  if (m.notes) parts.push(m.notes);
+  return parts.filter(Boolean).join('。');
+};
+
+// ---------- 聲音：系統嗶聲＋語音（沿用原版，增加重複嗶聲） ----------
+const triggerAudio = (text, beeps = 1) => {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioContext();
+    for (let i = 0; i < beeps; i++) {
+      const t0 = ctx.currentTime + i * 0.6;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, t0);
+      gain.gain.setValueAtTime(0, t0);
+      gain.gain.linearRampToValueAtTime(0.5, t0 + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.01, t0 + 0.5);
+      osc.start(t0);
+      osc.stop(t0 + 0.5);
+    }
+    setTimeout(() => { try { ctx.close(); } catch (e) {} }, beeps * 600 + 300);
+  } catch (e) {}
+  if (!text || !('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  setTimeout(() => speak(text), beeps * 600);
+};
+const speak = (text) => {
+  if (!('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = 'zh-TW';
+  utterance.rate = 0.85;
+  window.speechSynthesis.speak(utterance);
+};
+const stopSpeech = () => { try { window.speechSynthesis?.cancel(); } catch (e) {} };
+
+// 系統通知（App 通知）
+const pushNotification = (title, body) => {
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body, tag: 'medcare-' + Date.now(), requireInteraction: true });
+    }
+  } catch (e) {}
+};
+
+// ---------- 預設資料（範例） ----------
+const seedMeds = () => ([
+  { id: 'm1', name: '血壓藥（範例）', dose: '1 顆', stock: 3, slots: ['morning'], meal: '飯後', withWater: true, avoid: ['葡萄柚'], notes: '起床、起身動作放慢，避免頭暈', licenseNo: '', insertUrl: '', ingredient: '' },
+  { id: 'm2', name: '血糖藥（範例）', dose: '1 顆', slots: ['morning', 'evening'], meal: '隨餐', withWater: true, avoid: ['酒'], notes: '不要空腹吃', licenseNo: '', insertUrl: '', ingredient: '' },
+  { id: 'm3', name: '鈣片（範例）', dose: '1 錠', slots: ['noon'], meal: '飯後', withWater: true, avoid: ['鐵劑'], notes: '與鐵劑、部分抗生素間隔 2 小時', licenseNo: '', insertUrl: '', ingredient: '' },
+]);
+
+const seedLogs = () => {
+  const logs = {};
+  const today = new Date();
+  for (let i = 6; i >= 1; i--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const k = dateKey(d);
+    logs[k] = {};
+    SLOTS.forEach((s, j) => {
+      const miss = (i + j) % 5 === 0;
+      const t = new Date(d);
+      const [h, m] = DEFAULT_SLOT_TIMES[s.key].split(':').map(Number);
+      t.setHours(h, m + ((i * 7 + j * 3) % 20), 0, 0);
+      logs[k][s.key] = miss ? { status: 'missed', at: t.toISOString() } : { status: 'taken', at: t.toISOString(), source: j === 0 && i % 2 ? 'arduino' : 'app' };
+    });
+  }
+  return logs;
+};
+
+const defaultData = () => ({
+  version: 1,
+  settings: {
+    elderName: '阿嬤',
+    slots: { ...DEFAULT_SLOT_TIMES },
+    graceMin: 30,     // 超過幾分鐘仍未服用 → 判定漏服並通知家屬
+    repeatMin: 5,     // 未服用時每隔幾分鐘再提醒一次
+    snoozeMin: 10,    // 按「等一下」延後幾分鐘
+    pin: '1234',
+    hwEnabled: false,
+    hwUrl: 'ws://localhost:8025/medcare',
+    refillAlertDays: 3,                                           // 剩幾天份就提醒補藥
+    pillbox: { enabled: false, days: 7, lastRefill: '', alertBefore: 1 },  // 實體藥盒：可裝幾天、提前幾天提醒
+  },
+  meds: seedMeds(),
+  logs: seedLogs(),
+  events: [],
+  calls: [],
+  demo: true,
+  installedAt: new Date().toISOString(), // 安裝前的時段不判定漏服
+});
+
+// ---------- 兩端共用資料 ----------
+// 有兩種模式，自動判斷：
+//   local ：直接開 index.html，同一台電腦的分頁用 localStorage + BroadcastChannel 同步（展示用）
+//   server：由 server/server.js 提供網頁時，資料存在伺服器，長輩和家屬的手機各自連線（REST + SSE），
+//           定時提醒、漏服偵測與手機推播／LINE 都由伺服器負責，App 沒開也收得到。
+let channel = null;
+try { channel = new BroadcastChannel('medcare'); } catch (e) {}
+const bus = typeof EventTarget !== 'undefined' ? new EventTarget() : null;
+const emit = (type, detail) => { try { bus?.dispatchEvent(new CustomEvent(type, { detail })); } catch (e) {} };
+let lastPresence = null;   // 最近一次長輩端心跳（家屬頁面晚打開也拿得到）
+const setPresence = (p) => { lastPresence = p; emit('presence', p); };
+channel?.addEventListener('message', (e) => { if (e.data?.type === 'heartbeat') setPresence({ elderAt: e.data.at, hw: e.data.hw }); });
+
+// 存取碼：伺服器印出的連結帶有 ?key=…，第一次開啟後記在手機上
+const ACCESS_KEY = (() => {
+  try {
+    const u = new URL(window.location.href);
+    const k = u.searchParams.get('key');
+    if (k) {
+      localStorage.setItem('medcare-key', k);
+      u.searchParams.delete('key');
+      window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+    }
+    return localStorage.getItem('medcare-key') || '';
+  } catch (e) { return ''; }
+})();
+const api = (p, opts = {}) => fetch(p, { ...opts, headers: { 'Content-Type': 'application/json', 'x-medcare-key': ACCESS_KEY, ...(opts.headers || {}) } });
+
+// ---------- 端對端加密（伺服器模式） ----------
+// 藥名、劑量、庫存、備註、長輩稱呼、家屬密碼、家人提醒的內容 → 在手機上用「家庭密碼」加密後才上傳，
+// 伺服器和雲端資料庫只拿得到看不懂的密文。
+// 伺服器只看得到排程需要的資料：早中晚的時間、每一餐吃了沒、每種藥的療程起訖日（不含藥名）。
+// 家庭密碼不會離開手機；推導出的金鑰存在這支手機的 IndexedDB（通知欄也用它補上藥名）。
+const E2E_ITER = 310000;
+const te = new TextEncoder();
+const td = new TextDecoder();
+const bufToB64 = (buf) => {
+  const u8 = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const b64ToBuf = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const idb = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((resolve, reject) => {
+    const r = indexedDB.open('medcare-e2e', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  }));
+  const tx = (mode, fn) => open().then((db) => new Promise((resolve, reject) => {
+    const t = db.transaction('kv', mode);
+    const req = fn(t.objectStore('kv'));
+    t.oncomplete = () => resolve(req?.result);
+    t.onerror = () => reject(t.error);
+  }));
+  return {
+    get: (k) => tx('readonly', (s) => s.get(k)).catch(() => undefined),
+    set: (k, v) => tx('readwrite', (s) => s.put(v, k)).catch(() => undefined),
+    del: (k) => tx('readwrite', (s) => s.delete(k)).catch(() => undefined),
+  };
+})();
+const E2E = { key: null, salt: '' };
+const deriveKey = async (pass, saltB64) => {
+  const base = await crypto.subtle.importKey('raw', te.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64ToBuf(saltB64), iterations: E2E_ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+};
+const sealWith = async (key, value) => {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify(value)));
+  return `v1.${bufToB64(iv)}.${bufToB64(ct)}`;
+};
+const openWith = async (key, text) => {
+  const [v, iv, ct] = String(text || '').split('.');
+  if (v !== 'v1' || !iv || !ct) throw new Error('bad ciphertext');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBuf(iv) }, key, b64ToBuf(ct));
+  return JSON.parse(td.decode(pt));
+};
+const seal = (v) => sealWith(E2E.key, v);
+const unseal = async (t) => { try { return await openWith(E2E.key, t); } catch (e) { return undefined; } };
+const E2E_CHECK = 'medcare-ok';
+// 用密碼試著解開伺服器上的檢查碼；對了就記住金鑰
+const tryUnlock = async (pass, e2e) => {
+  try {
+    const key = await deriveKey(pass, e2e.salt);
+    if ((await openWith(key, e2e.check)) !== E2E_CHECK) return false;
+    E2E.key = key; E2E.salt = e2e.salt;
+    await idb.set('key', { salt: e2e.salt, key });
+    return true;
+  } catch (e) { return false; }
+};
+const newE2E = async (pass) => {
+  const salt = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await deriveKey(pass, salt);
+  E2E.key = key; E2E.salt = salt;
+  await idb.set('key', { salt, key });
+  return { v: 1, salt, iter: E2E_ITER, check: await sealWith(key, E2E_CHECK) };
+};
+const loadSavedKey = async (e2e) => {
+  const saved = await idb.get('key');
+  if (!saved || saved.salt !== e2e.salt) return false;
+  try { if ((await openWith(saved.key, e2e.check)) !== E2E_CHECK) return false; } catch (e) { return false; }
+  E2E.key = saved.key; E2E.salt = saved.salt;
+  return true;
+};
+
+// 上傳格式：完整資料整包加密放在 enc，另外只留排程需要的欄位（伺服器看得懂、也會改的部分）
+const PLAIN_SETTINGS = ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'refillAlertDays', 'pillbox', 'hwEnabled'];
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
+const toWire = async (d, e2e) => {
+  const events = await Promise.all((d.events || []).map(async (e) => {
+    const base = pick(e, ['id', 'type', 'slot', 'at', 'source', 'key']);
+    return e.message ? { ...base, enc: await seal(e.message) } : base;
+  }));
+  const calls = await Promise.all((d.calls || []).map(async (c) => ({
+    ...pick(c, ['id', 'at', 'slot', 'ack', 'ackAt', 'took']),
+    enc: await seal({ message: c.message || '', from: c.from || '' }),
+  })));
+  return {
+    version: d.version,
+    settings: pick(d.settings, PLAIN_SETTINGS),
+    meds: (d.meds || []).map((m) => ({ id: m.id, slots: m.slots || [], startDate: m.startDate || '', endDate: m.endDate || '' })),
+    logs: d.logs || {},
+    events,
+    calls,
+    snooze: d.snooze,
+    refillNotified: d.refillNotified || {},
+    installedAt: d.installedAt,
+    demo: d.demo,
+    e2e,
+    enc: await seal(d),
+  };
+};
+// 收到伺服器資料：解開 enc，再套上伺服器那邊可能改過的欄位（服藥紀錄、事件、提醒確認、補藥通知）
+const fromWire = async (w) => {
+  const full = normalize((await unseal(w.enc)) || {});
+  const evById = new Map((full.events || []).map((e) => [e.id, e]));
+  const events = await Promise.all((w.events || []).map(async (e) => {
+    const { enc, ...rest } = e;
+    const known = evById.get(e.id);
+    if (known) return { ...known, ...rest };
+    if (enc) { const message = await unseal(enc); return message !== undefined ? { ...rest, message } : rest; }
+    return rest;
+  }));
+  const callById = new Map((full.calls || []).map((c) => [c.id, c]));
+  const calls = await Promise.all((w.calls || []).map(async (c) => {
+    const { enc, ...rest } = c;
+    const known = callById.get(c.id);
+    if (known) return { ...known, ...rest };
+    const body = enc ? await unseal(enc) : null;
+    return { ...rest, message: body?.message || '', from: body?.from || '' };
+  }));
+  return normalize({ ...full, logs: w.logs || {}, events, calls, snooze: w.snooze, refillNotified: w.refillNotified || {} });
+};
+// 通知欄要顯示藥名：把每個時段要吃的藥寫進這支手機的 IndexedDB，給 sw.js 讀（不會上傳）
+const saveNotifyCache = (d) => {
+  try {
+    const day = dateKey();
+    const slots = Object.fromEntries(SLOTS.map((s) => {
+      const meds = medsForSlot(d.meds || [], s.key, day);
+      return [s.key, { text: meds.map((m) => `${m.name} ${m.dose || ''}`.trim()).join('、'), water: meds.some((m) => m.withWater) }];
+    }));
+    idb.set('notify', { elderName: d.settings?.elderName || '', slots, day });
+  } catch (e) {}
+};
+
+const normalize = (parsed) => {
+  const base = defaultData();
+  return { ...base, ...parsed, settings: { ...base.settings, ...(parsed.settings || {}), slots: { ...base.settings.slots, ...(parsed.settings?.slots || {}) } } };
+};
+
+const loadData = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return normalize(JSON.parse(raw));
+  } catch (e) {}
+  const fresh = defaultData();
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh)); } catch (e) {}
+  return fresh;
+};
+
+function useSharedData() {
+  const [data, setData] = useState(loadData);
+  const dataRef = useRef(data);
+  // 模式：connecting → server／local；伺服器模式還可能先停在 needkey（缺存取碼）、needpass（輸入家庭密碼）、setpass（第一次設定家庭密碼）
+  const [mode, setMode] = useState(() => (typeof window !== 'undefined' && window.location.protocol.startsWith('http') ? 'connecting' : 'local'));
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const revRef = useRef(0);
+  const e2eRef = useRef(null);       // 伺服器上的 { v, salt, iter, check }
+  const pendingRef = useRef(null);   // 還沒解鎖時先放著的伺服器資料
+
+  const apply = useCallback((d) => {
+    dataRef.current = d;
+    setData(d);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) {}
+    if (modeRef.current === 'server' || E2E.key) saveNotifyCache(d);
+  }, []);
+
+  const putWire = useCallback(async (rev, d) => api('/api/data', { method: 'PUT', body: JSON.stringify({ rev, data: await toWire(d, e2eRef.current) }) }), []);
+
+  // 解鎖後：套用伺服器資料（或把這支手機的資料加密上傳）
+  const finishUnlock = useCallback(async () => {
+    const st = pendingRef.current;
+    pendingRef.current = null;
+    if (st?.data?.e2e && st.data.enc) {
+      revRef.current = st.rev;
+      apply(await fromWire(st.data));
+    } else {
+      // 第一次（或舊版未加密的資料）：以伺服器上的舊資料為準，沒有就用這支手機的資料
+      const base = st?.data ? normalize(st.data) : dataRef.current;
+      const r = await putWire(st?.rev || 0, base);
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) revRef.current = j.rev;
+      apply(base);
+    }
+    setMode('server');
+  }, [apply, putWire]);
+
+  // 判斷有沒有伺服器
+  useEffect(() => {
+    if (mode !== 'connecting') return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await api('/api/data');
+        // 有伺服器但存取碼不對／沒有（例如 iPhone 主畫面 App 沒帶到存取碼）→ 請使用者重新用連結開啟
+        if (r.status === 401) { if (!cancelled) setMode('needkey'); return; }
+        if (!r.ok) throw new Error(String(r.status));
+        const st = await r.json();
+        if (cancelled) return;
+        pendingRef.current = st;
+        const e2e = st.data?.e2e;
+        if (e2e?.salt && st.data.enc) {
+          e2eRef.current = e2e;
+          if (await loadSavedKey(e2e)) { if (!cancelled) await finishUnlock(); }
+          else if (!cancelled) setMode('needpass');
+        } else if (!cancelled) setMode('setpass');
+      } catch (e) { if (!cancelled) setMode('local'); }
+    })();
+    return () => { cancelled = true; };
+  }, [mode, finishUnlock]);
+
+  // 輸入家庭密碼（needpass）或第一次設定（setpass）
+  const unlock = useCallback(async (pass, opts = {}) => {
+    if (opts.reset || modeRef.current === 'setpass') {
+      // 設定新的家庭密碼；reset：忘記密碼時，用這支手機上的資料重新加密、覆蓋伺服器
+      e2eRef.current = await newE2E(pass);
+      if (opts.reset) {
+        const st = pendingRef.current;
+        pendingRef.current = { rev: st?.rev || 0, data: null };
+      }
+      await finishUnlock();
+      return true;
+    }
+    if (!(await tryUnlock(pass, e2eRef.current))) return false;
+    await finishUnlock();
+    return true;
+  }, [finishUnlock]);
+
+  // 伺服器模式：即時接收變更（依序解密，避免舊資料蓋過新資料）
+  useEffect(() => {
+    if (mode !== 'server') return undefined;
+    let chain = Promise.resolve();
+    const es = new EventSource('/api/stream?key=' + encodeURIComponent(ACCESS_KEY));
+    es.addEventListener('data', (e) => {
+      const st = JSON.parse(e.data);
+      chain = chain.then(async () => {
+        if (!st.data || st.rev <= revRef.current || !st.data.enc) return;
+        const d = await fromWire(st.data);
+        if (st.rev <= revRef.current) return;
+        revRef.current = st.rev;
+        apply(d);
+      }).catch(() => {});
+    });
+    es.addEventListener('presence', (e) => setPresence(JSON.parse(e.data)));
+    return () => es.close();
+  }, [mode, apply]);
+
+  // 本機模式：分頁之間同步
+  useEffect(() => {
+    const onMsg = (e) => { if (modeRef.current === 'local' && e.data?.type === 'data') { dataRef.current = e.data.data; setData(e.data.data); } };
+    const onStorage = (e) => {
+      if (modeRef.current === 'local' && e.key === STORAGE_KEY && e.newValue) {
+        try { const d = JSON.parse(e.newValue); dataRef.current = d; setData(d); } catch (err) {}
+      }
+    };
+    channel?.addEventListener('message', onMsg);
+    window.addEventListener('storage', onStorage);
+    return () => { channel?.removeEventListener('message', onMsg); window.removeEventListener('storage', onStorage); };
+  }, []);
+
+  const update = useCallback((fn) => {
+    const next = typeof fn === 'function' ? fn(dataRef.current) : fn;
+    apply(next);
+    if (modeRef.current === 'server') {
+      (async () => {
+        let rev = revRef.current;
+        let cur = next;
+        for (let i = 0; i < 5; i++) {
+          let r;
+          try { r = await putWire(rev, cur); } catch (e) { return; }
+          const j = await r.json().catch(() => ({}));
+          if (r.ok) { revRef.current = Math.max(revRef.current, j.rev); return; }
+          if (r.status !== 409 || !j.data) return;
+          // 別人（或伺服器排程）先改了資料 → 以最新資料重新套用這次的修改
+          revRef.current = j.rev;
+          rev = j.rev;
+          const latest = await fromWire(j.data);
+          cur = typeof fn === 'function' ? fn(latest) : next;
+          apply(cur);
+        }
+      })();
+    } else {
+      try { channel?.postMessage({ type: 'data', data: next }); } catch (e) {}
+    }
+  }, [apply, putWire]);
+
+  // 通知欄或 LINE 記錄的「我吃了」→ 由手機這邊扣庫存（伺服器看不到庫存）
+  useEffect(() => {
+    if (mode !== 'server') return;
+    const need = Object.entries(data.logs || {}).some(([, day]) => Object.values(day || {}).some((r) => r?.status === 'taken' && r.source && !['app', 'arduino', 'pillbox'].includes(r.source) && !r.stocked));
+    if (!need) return;
+    update((d) => {
+      let meds = d.meds;
+      const logs = { ...d.logs };
+      let changed = false;
+      Object.entries(logs).forEach(([day, slots]) => {
+        Object.entries(slots || {}).forEach(([k, r]) => {
+          if (r?.status === 'taken' && r.source && !['app', 'arduino', 'pillbox'].includes(r.source) && !r.stocked) {
+            meds = consumeStock(meds, k, day);
+            logs[day] = { ...logs[day], [k]: { ...r, stocked: true } };
+            changed = true;
+          }
+        });
+      });
+      return changed ? { ...d, meds, logs } : d;
+    });
+  }, [mode, data.logs, update]);
+
+  return [data, update, dataRef, mode, unlock];
+}
+
+// ---------- 手機通知（Web Push / PWA） ----------
+const isIOS = typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalone = () => { try { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; } catch (e) { return false; } };
+const pushSupported = () => typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64ToU8 = (b64) => {
+  const s = (b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(s);
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+};
+const registerSW = async () => {
+  if (!('serviceWorker' in navigator)) return null;
+  try { await navigator.serviceWorker.register('sw.js'); return await navigator.serviceWorker.ready; } catch (e) { return null; }
+};
+
+// 回傳 { status, enable, test }；status：on / off / ios-home / unsupported / denied / server-off / working
+function usePush(role, serverMode) {
+  const [status, setStatus] = useState('off');
+  const check = useCallback(async () => {
+    if (!serverMode) return;
+    if (!pushSupported()) { setStatus(isIOS && !isStandalone() ? 'ios-home' : 'unsupported'); return; }
+    if (Notification.permission === 'denied') { setStatus('denied'); return; }
+    const reg = await registerSW();
+    const sub = await reg?.pushManager.getSubscription();
+    let flag = null;
+    try { flag = localStorage.getItem('medcare-push-' + role); } catch (e) {}
+    // 每次打開 App 都把訂閱再登記一次：伺服器重開、資料清空後，通知也會自動恢復
+    if (sub && flag) {
+      try { await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) }); } catch (e) {}
+    }
+    setStatus(sub && flag ? 'on' : 'off');
+  }, [role, serverMode]);
+  useEffect(() => { check(); }, [check]);
+
+  const enable = useCallback(async () => {
+    if (!pushSupported()) { setStatus(isIOS && !isStandalone() ? 'ios-home' : 'unsupported'); return false; }
+    setStatus('working');
+    try {
+      const perm = await Notification.requestPermission();   // 必須在按鈕點擊中呼叫
+      if (perm !== 'granted') { setStatus('denied'); return false; }
+      const reg = await registerSW();
+      const { enabled, publicKey } = await (await api('/api/push/key')).json();
+      if (!enabled || !reg) { setStatus('server-off'); return false; }
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(publicKey) });
+      await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) });
+      try { localStorage.setItem('medcare-push-' + role, '1'); } catch (e) {}
+      setStatus('on');
+      return true;
+    } catch (e) {
+      setStatus('off');
+      return false;
+    }
+  }, [role]);
+
+  const test = useCallback(() => api('/api/push/test', { method: 'POST', body: JSON.stringify({ role }) }), [role]);
+  return { status, enable, test };
+}
+
+const PUSH_TEXT = {
+  on: '手機通知已開啟',
+  off: '手機通知尚未開啟',
+  working: '設定中…',
+  denied: '通知被封鎖了，請到手機「設定 → 通知」允許此 App',
+  'ios-home': 'iPhone 要先把 App 加到主畫面：點 Safari 下方「分享」→「加入主畫面」，再從主畫面打開',
+  unsupported: '這個瀏覽器不支援通知，請改用 Chrome（Android）或加到主畫面的 Safari（iPhone）',
+  'server-off': '伺服器尚未安裝推播元件（server 資料夾執行 npm install）',
+};
+
+const PushCard = ({ push, big = false, role }) => {
+  if (push.status === 'on' && big) return null;
+  const canEnable = ['off', 'working'].includes(push.status);
+  return (
+    <div className={`rounded-[1.5rem] p-5 ${push.status === 'on' ? 'bg-green-50 border border-green-200' : 'bg-amber-50 border-2 border-amber-300'}`}>
+      <div className={`font-black flex items-center gap-2 ${big ? 'text-2xl' : 'text-lg'} ${push.status === 'on' ? 'text-green-800' : 'text-amber-900'}`}>
+        <BellIcon className={big ? 'w-8 h-8' : 'w-6 h-6'} />{PUSH_TEXT[push.status] || PUSH_TEXT.off}
+      </div>
+      {push.status !== 'on' && (
+        <p className={`mt-1 ${big ? 'text-lg' : 'text-sm'} text-amber-900`}>
+          {role === 'elder' ? '開啟後，沒打開 App 也會在手機上方跳出吃藥提醒和家人的提醒。' : '開啟後，長輩漏服藥或確認提醒時，會直接通知這支手機。'}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2 mt-3">
+        {canEnable && (
+          <button onClick={push.enable} disabled={push.status === 'working'} className={`bg-amber-500 text-white font-black rounded-2xl ${big ? 'text-2xl px-6 py-4 w-full' : 'px-4 py-2'}`}>開啟手機通知</button>
+        )}
+        {push.status === 'on' && <button onClick={push.test} className="bg-white text-green-700 font-bold rounded-xl px-4 py-2 border border-green-200">傳一則測試通知</button>}
+      </div>
+    </div>
+  );
+};
+
+// ---------- 硬體：WebSocket ⇄ Processing ⇄ Arduino ----------
+function useHardware(enabled, url, onMessage) {
+  const [status, setStatus] = useState('off');
+  const wsRef = useRef(null);
+  const onMsgRef = useRef(onMessage);
+  onMsgRef.current = onMessage;
+  useEffect(() => {
+    if (!enabled) { setStatus('off'); return undefined; }
+    let stopped = false;
+    let timer;
+    const connect = () => {
+      if (stopped) return;
+      setStatus('connecting');
+      let ws;
+      try { ws = new WebSocket(url); } catch (e) { setStatus('error'); timer = setTimeout(connect, 5000); return; }
+      wsRef.current = ws;
+      ws.onopen = () => { setStatus('connected'); ws.send('HELLO,app'); };
+      ws.onmessage = (e) => {
+        String(e.data).split('\n').map((s) => s.trim()).filter(Boolean).forEach((line) => onMsgRef.current?.(line));
+      };
+      ws.onclose = () => { wsRef.current = null; if (!stopped) { setStatus('disconnected'); timer = setTimeout(connect, 5000); } };
+      ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    };
+    connect();
+    return () => { stopped = true; clearTimeout(timer); try { wsRef.current?.close(); } catch (e) {} };
+  }, [enabled, url]);
+  const send = useCallback((msg) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === 1) ws.send(msg);
+  }, []);
+  return { status, send };
+}
+// 雲端版（例如 Render）：接藥盒的那台電腦用 ?hw=1 開一次就會記住「我是藥盒電腦」；?hw=0 取消
+(() => {
+  try {
+    const u = new URL(window.location.href);
+    const v = u.searchParams.get('hw');
+    if (v === null) return;
+    if (v === '0') localStorage.removeItem('medcare-hw-here'); else localStorage.setItem('medcare-hw-here', '1');
+    u.searchParams.delete('hw');
+    window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+  } catch (e) {}
+})();
+const isHardwareHost = () => {
+  try { return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) || window.location.protocol === 'file:' || localStorage.getItem('medcare-hw-here') === '1'; } catch (e) { return false; }
+};
+const HW_LABEL = { off: '未啟用', connecting: '連線中…', connected: '已連線', disconnected: '未連上', error: '連線錯誤' };
+const HW_COLOR = { off: 'bg-gray-300', connecting: 'bg-amber-400', connected: 'bg-green-500', disconnected: 'bg-red-400', error: 'bg-red-500' };
+
+// ---------- 共用小元件 ----------
+const Toast = ({ msg }) => msg ? (
+  <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[70] bg-gray-900 text-white px-6 py-3 rounded-2xl shadow-xl font-bold text-lg max-w-[90vw] text-center">{msg}</div>
+) : null;
+
+const StatusBadge = ({ status, big = false }) => {
+  const map = {
+    taken: ['已服用', 'bg-green-100 text-green-700'],
+    missed: ['漏服', 'bg-red-100 text-red-700'],
+    due: ['該吃了', 'bg-orange-100 text-orange-700 animate-pulse'],
+    upcoming: ['尚未到', 'bg-gray-100 text-gray-500'],
+    untracked: ['未紀錄', 'bg-gray-100 text-gray-400'],
+    none: ['無藥', 'bg-white text-gray-300'],
+  };
+  const [label, cls] = map[status] || map.upcoming;
+  return <span className={`inline-block rounded-full font-bold ${big ? 'px-4 py-1 text-lg' : 'px-2.5 py-0.5 text-sm'} ${cls}`}>{label}</span>;
+};
+
+// 計算今天某時段的狀態
+const slotStatus = (data, slotKey, day = dateKey(), now = new Date()) => {
+  if (!medsForSlot(data.meds, slotKey, day).length) return 'none';
+  const rec = data.logs?.[day]?.[slotKey];
+  if (rec?.status === 'taken') return 'taken';
+  if (rec?.status === 'missed') return 'missed';
+  if (day < dateKey(now)) return 'untracked';
+  if (day > dateKey(now)) return 'upcoming';
+  const due = toMin(data.settings.slots[slotKey]);
+  if (nowMin(now) < due) return 'upcoming';
+  // 安裝 App 之前就過了的時段不算
+  const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
+  if (data.installedAt && dueAt.getTime() < new Date(data.installedAt).getTime() - 60000) return 'untracked';
+  return 'due';
+};
+
+// 藥品注意事項標籤
+const MedTags = ({ med, big = false }) => {
+  const size = big ? 'text-lg px-3 py-1' : 'text-sm px-2 py-0.5';
+  return (
+    <div className="flex flex-wrap gap-2 mt-2">
+      {med.meal && med.meal !== '不限' && <span className={`rounded-lg bg-gray-100 text-gray-700 font-bold ${size}`}>{med.meal}</span>}
+      {med.withWater && <span className={`rounded-lg bg-blue-100 text-blue-700 font-bold inline-flex items-center gap-1 ${size}`}><WaterIcon className={big ? 'w-5 h-5' : 'w-4 h-4'} />配水吃</span>}
+      {(med.avoid || []).map((a) => <span key={a} className={`rounded-lg bg-red-100 text-red-700 font-bold ${size}`}>不可併用：{a}</span>)}
+    </div>
+  );
+};
+
+// ---------- 照顧者密碼（沿用原版） ----------
+const AuthView = ({ onCancel, onSuccess, currentPassword }) => {
+  const [pin, setPin] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handlePin = (num) => {
+    const newPin = pin + num;
+    setPin(newPin);
+    setErrorMsg('');
+    if (newPin === currentPassword) {
+      onSuccess();
+    } else if (newPin.length >= currentPassword.length) {
+      setErrorMsg('密碼錯誤');
+      setTimeout(() => setPin(''), 500);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-gray-900/90 flex flex-col items-center justify-center z-50 p-6 backdrop-blur-sm">
+      <div className="bg-white p-8 rounded-[2rem] max-w-sm w-full text-center shadow-2xl">
+        <LockIcon className="w-16 h-16 text-gray-400 mx-auto mb-4" />
+        <h2 className="text-2xl font-black mb-2 text-gray-800">輸入家屬密碼</h2>
+        <p className="text-sm text-gray-500 mb-6 font-medium">進入家屬後台（預設 1234）</p>
+        <div className="flex justify-center gap-4 mb-2">
+          {Array(currentPassword.length).fill(0).map((_, i) => (
+            <div key={i} className={`w-5 h-5 rounded-full ${pin.length > i ? 'bg-blue-600' : 'bg-gray-200'}`} />
+          ))}
+        </div>
+        <div className="h-6 mb-4 text-red-500 font-bold text-sm">{errorMsg}</div>
+        <div className="grid grid-cols-3 gap-4">
+          {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
+            <button key={num} onClick={() => handlePin(num)} className="bg-gray-50 hover:bg-gray-100 text-gray-800 text-3xl font-bold py-5 rounded-2xl active:scale-95 transition-all">{num}</button>
+          ))}
+          <div className="col-span-1"></div>
+          <button onClick={() => handlePin(0)} className="bg-gray-50 hover:bg-gray-100 text-gray-800 text-3xl font-bold py-5 rounded-2xl active:scale-95 transition-all">0</button>
+          <div className="col-span-1"></div>
+          <button onClick={onCancel} className="bg-gray-200 text-gray-600 text-xl font-bold py-5 rounded-2xl col-span-3 mt-2 active:scale-95 transition-all">取消返回</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const cleanDrugName = (n) => String(n || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+
+// ---------- 提醒全螢幕（視覺＋聲音） ----------
+const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck }) => {
+  const slot = alarm.slot ? slotOf(alarm.slot) : null;
+  const meds = slot ? medsForSlot(data.meds, slot.key) : [];
+  const conflicts = findConflicts(meds);
+  const name = data.settings.elderName;
+
+  const speech = useMemo(() => {
+    if (alarm.kind === 'call') return `家人提醒您：${alarm.message}`;
+    const medText = meds.map((m) => `${m.name}${m.dose}`).join('、');
+    const water = meds.some((m) => m.withWater) ? '記得配一杯溫開水。' : '';
+    const avoid = meds.flatMap((m) => m.avoid || []);
+    const avoidText = avoid.length ? `注意，不可以跟${[...new Set(avoid)].join('、')}一起吃。` : '';
+    if (alarm.kind === 'late') return `${name}，提醒您，${slot.label}的藥還沒有吃喔。請吃：${medText}。${water}`;
+    return `${name}，${slot.label}吃藥時間到了。請吃：${medText}。${water}${avoidText}`;
+  }, [alarm, meds.length]); // eslint-disable-line
+
+  // 每 20 秒重複一次，直到按下按鈕
+  useEffect(() => {
+    triggerAudio(speech, alarm.kind === 'late' ? 3 : 2);
+    const t = setInterval(() => triggerAudio(speech, 2), 20000);
+    return () => { clearInterval(t); stopSpeech(); };
+  }, [speech, alarm.kind]);
+
+  const theme = alarm.kind === 'call' ? 'bg-emerald-600' : alarm.kind === 'late' ? 'bg-red-600' : 'bg-blue-600';
+  return (
+    <div className={`fixed inset-0 z-[60] ${theme} text-white flex flex-col overflow-y-auto`}>
+      <div className="absolute inset-0 bg-white/10 animate-pulse pointer-events-none" />
+      <div className="relative flex-1 max-w-xl w-full mx-auto p-6 flex flex-col">
+        <div className="flex items-center gap-3 mt-4">
+          {alarm.kind === 'call' ? <PhoneIcon className="w-14 h-14" /> : <BellIcon className="w-14 h-14 animate-bounce" />}
+          <div>
+            <div className="text-xl font-bold opacity-90">{alarm.kind === 'call' ? `來自${alarm.from || '家人'}的提醒` : alarm.kind === 'late' ? `第 ${alarm.count} 次提醒` : `${data.settings.slots[slot.key]} ${slot.label}`}</div>
+            <div className="text-4xl sm:text-5xl font-black leading-tight">
+              {alarm.kind === 'call' ? alarm.message : alarm.kind === 'late' ? `${slot.label}的藥還沒吃喔` : `${slot.label}吃藥時間到了`}
+            </div>
+          </div>
+        </div>
+
+        {meds.length > 0 && (
+          <div className="mt-6 space-y-3">
+            {meds.map((m) => (
+              <div key={m.id} className="bg-white text-gray-900 rounded-[1.5rem] p-5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="text-3xl font-black">{m.name}</div>
+                  <div className="text-2xl font-bold text-gray-600 shrink-0">{m.dose}</div>
+                </div>
+                <MedTags med={m} big />
+                {m.notes && <div className="mt-2 text-lg text-gray-700">{m.notes}</div>}
+              </div>
+            ))}
+            {conflicts.length > 0 && (
+              <div className="bg-yellow-300 text-yellow-900 rounded-2xl p-4 text-xl font-bold flex gap-2"><WarningIcon className="w-7 h-7 shrink-0" /><div>{conflicts.map((c) => <div key={c}>{c}</div>)}</div></div>
+            )}
+          </div>
+        )}
+
+        <div className="mt-auto pt-6 space-y-3 pb-4">
+          {alarm.kind === 'call' ? (
+            <>
+              {slot && <button onClick={() => onAck(alarm, true)} className="w-full bg-white text-emerald-700 text-3xl font-black py-6 rounded-[1.5rem] active:scale-95 transition-all">我吃了</button>}
+              <button onClick={() => onAck(alarm, false)} className={`w-full ${slot ? 'bg-emerald-800' : 'bg-white text-emerald-700'} text-3xl font-black py-6 rounded-[1.5rem] active:scale-95 transition-all`}>知道了</button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => onTaken(slot.key)} className="w-full bg-white text-gray-900 text-4xl font-black py-7 rounded-[1.5rem] active:scale-95 transition-all flex items-center justify-center gap-3"><CheckCircleIcon className="w-10 h-10 text-green-600" />我吃了</button>
+              <button onClick={() => onSnooze(slot.key)} className="w-full bg-black/25 text-white text-2xl font-bold py-5 rounded-[1.5rem] active:scale-95 transition-all">等一下（{data.settings.snoozeMin} 分鐘後再提醒）</button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 查藥品：兩個分頁（查仿單／問藥品問題）
+// 查藥品：直接開啟同學做好的「智慧用藥諮詢與官方仿單查詢系統」
+const DRUG_SITE_URL = 'https://drug-info-agent.onrender.com/patient';
+
+const ExternalDrugLink = ({ big = false, drugName = '' }) => (
+  <div className="bg-white rounded-[2rem] p-6 shadow-sm border border-gray-100">
+    <div className="flex items-start gap-3">
+      <div className="bg-blue-100 text-blue-600 rounded-2xl p-3 shrink-0"><SearchIcon className={big ? 'w-9 h-9' : 'w-7 h-7'} /></div>
+      <div>
+        <h2 className={`font-black text-gray-900 ${big ? 'text-3xl' : 'text-xl'}`}>智慧用藥諮詢與官方仿單查詢</h2>
+        <p className={`text-gray-500 mt-1 ${big ? 'text-lg' : 'text-sm'}`}>串接衛福部食藥署 72,000 筆核定藥證資料</p>
+      </div>
+    </div>
+    {drugName && (
+      <div className={`mt-4 rounded-2xl bg-amber-50 border border-amber-200 p-4 font-bold text-amber-900 ${big ? 'text-2xl' : 'text-base'}`}>
+        要查的藥：{drugName}
+      </div>
+    )}
+    <ol className={`mt-4 space-y-2 text-gray-700 ${big ? 'text-xl' : 'text-sm'}`}>
+      <li><b className="text-blue-600">1.</b> 輸入藥名或許可證字號（例如：普拿疼）</li>
+      <li><b className="text-blue-600">2.</b> 點想問的問題（藥品作用、吃法、副作用、忘記吃怎麼辦…）</li>
+      <li><b className="text-blue-600">3.</b> 可以看官方仿單 PDF，也可以按喇叭聽朗讀</li>
+    </ol>
+    <a
+      href={DRUG_SITE_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`mt-5 flex items-center justify-center gap-3 w-full bg-blue-600 text-white font-black rounded-2xl active:scale-[0.98] transition-all ${big ? 'py-6 text-2xl' : 'py-4 text-lg'}`}
+    >
+      <SearchIcon className={big ? 'w-8 h-8' : 'w-6 h-6'} />打開查詢系統
+    </a>
+    <p className={`mt-3 text-gray-500 ${big ? 'text-base' : 'text-xs'}`}>會在新的視窗開啟。第一次打開如果出現等待畫面，請等 30–60 秒。</p>
+  </div>
+);
+
+const FDAQuerySystem = ({ big = false, preset }) => (
+  <ExternalDrugLink big={big} drugName={preset?.drug ? cleanDrugName(preset.drug) : ''} />
+);
+
+// ---------- 藥品注意事項（高齡版詳細頁） ----------
+const MedDetail = ({ med, data, onClose, onAsk }) => (
+  <div className="fixed inset-0 z-50 bg-gray-900/70 flex items-end sm:items-center justify-center p-0 sm:p-6" onClick={onClose}>
+    <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+      <div className="flex justify-between items-start">
+        <div>
+          <div className="text-3xl font-black text-gray-900">{med.name}</div>
+          <div className="text-xl text-gray-600 font-bold mt-1">{med.dose}｜{(med.slots || []).map((s) => `${slotOf(s).label} ${data.settings.slots[s]}`).join('、')}</div>
+        </div>
+        <button onClick={onClose} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon className="w-7 h-7" /></button>
+      </div>
+      <h3 className="text-2xl font-black text-gray-800 mt-6 mb-3">注意事項</h3>
+      <div className="space-y-3">
+        {med.meal && med.meal !== '不限' && <div className="flex items-center gap-3 bg-gray-50 rounded-2xl p-4 text-xl font-bold text-gray-800"><ClockIcon className="w-8 h-8 text-gray-500" />{med.meal}服用</div>}
+        {med.withWater && <div className="flex items-center gap-3 bg-blue-50 rounded-2xl p-4 text-xl font-bold text-blue-800"><WaterIcon className="w-8 h-8" />請配一杯溫開水吃</div>}
+        {(med.avoid || []).length > 0 && (
+          <div className="flex items-start gap-3 bg-red-50 rounded-2xl p-4 text-xl font-bold text-red-800"><WarningIcon className="w-8 h-8 shrink-0" /><div>不可以跟這些一起吃：<br />{med.avoid.join('、')}</div></div>
+        )}
+        {med.notes && <div className="bg-amber-50 rounded-2xl p-4 text-xl text-amber-900 font-bold">{med.notes}</div>}
+      </div>
+      <div className="grid grid-cols-2 gap-3 mt-6">
+        <button onClick={() => speak(medSpeech(med))} className="bg-blue-600 text-white text-xl font-black py-4 rounded-2xl flex items-center justify-center gap-2"><VolumeIcon className="w-7 h-7" />念給我聽</button>
+        {med.insertUrl
+          ? <a href={med.insertUrl} target="_blank" rel="noopener noreferrer" className="bg-emerald-600 text-white text-xl font-black py-4 rounded-2xl text-center">看仿單</a>
+          : <button onClick={onClose} className="bg-gray-100 text-gray-700 text-xl font-black py-4 rounded-2xl">關閉</button>}
+      </div>
+      {onAsk && (
+        <button onClick={onAsk} className="mt-3 w-full bg-indigo-50 text-indigo-700 text-xl font-black py-4 rounded-2xl flex items-center justify-center gap-2">
+          <SearchIcon className="w-7 h-7" />查這個藥的用藥問題
+        </button>
+      )}
+    </div>
+  </div>
+);
+
+// =========================================================================
+//                                高齡版
+// =========================================================================
+const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
+  const [started, setStarted] = useState(false);
+  const [tab, setTab] = useState('today');
+  const [alarm, setAlarm] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [askPreset, setAskPreset] = useState(null);
+  const [now, setNow] = useState(new Date());
+  const [toast, setToast] = useState('');
+  const alarmRef = useRef(null);
+  const alertState = useRef({ date: '', slots: {} });
+  const shownCalls = useRef(new Set());
+  alarmRef.current = alarm;
+  const serverRef = useRef(serverMode);
+  serverRef.current = serverMode;
+  const push = usePush('elder', serverMode);
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000); };
+
+  // ---- 記錄服藥 ----
+  const markTaken = useCallback((slotKey, source = 'app') => {
+    const k = dateKey();
+    update((d) => (d.logs?.[k]?.[slotKey]?.status === 'taken' ? d : {
+      ...d,
+      logs: { ...d.logs, [k]: { ...(d.logs[k] || {}), [slotKey]: { status: 'taken', at: new Date().toISOString(), source } } },
+      meds: consumeStock(d.meds, slotKey, k),     // 有記數量的藥自動扣掉這次吃的量
+      events: addEvent(d.events, { type: 'taken', slot: slotKey, source }),
+    }));
+    hwRef.current?.(`TAKEN,${slotKey}`);
+    setAlarm((a) => (a && a.slot === slotKey ? null : a));
+    triggerAudio('好的，已經幫您記錄了。', 1);
+  }, [update]);
+
+  const snooze = (slotKey) => {
+    const st = alertState.current.slots[slotKey];
+    const until = Date.now() + Number(dataRef.current.settings.snoozeMin) * 60000;
+    if (st) st.snoozeUntil = until;
+    // 記到共用資料，伺服器在這段時間內也不會推播
+    update((d) => ({ ...d, snooze: { ...(d.snooze || {}), [slotKey]: { date: dateKey(), until } } }));
+    hwRef.current?.('STOP');
+    setAlarm(null);
+    showToast(`${dataRef.current.settings.snoozeMin} 分鐘後再提醒您`);
+  };
+
+  const ackCall = (a, took) => {
+    update((d) => ({
+      ...d,
+      calls: d.calls.map((c) => (c.id === a.callId ? { ...c, ack: true, ackAt: new Date().toISOString(), took } : c)),
+      events: addEvent(d.events, { type: 'call_ack', message: a.message }),
+    }));
+    hwRef.current?.('STOP');
+    setAlarm(null);
+    if (took && a.slot) markTaken(a.slot, 'app');
+  };
+
+  // ---- 硬體 ----
+  const hwRef = useRef(null);
+  const onHwMessage = useCallback((line) => {
+    const [cmd] = line.split(',');
+    const a = alarmRef.current;
+    if (cmd === 'BTN' || cmd === 'BOX_OPEN') {
+      // 實體按鈕／打開藥盒：記錄目前該吃的時段
+      if (a?.kind === 'call') { ackCall(a, !!a.slot); return; }
+      const due = a?.slot || SLOTS.find((s) => slotStatus(dataRef.current, s.key) === 'due')?.key;
+      if (due) markTaken(due, cmd === 'BTN' ? 'arduino' : 'pillbox');
+      else showToast('現在沒有需要吃的藥');
+    }
+    if (cmd === 'BTN_LONG') {
+      // 長按藥盒按鈕：家屬補好藥盒了
+      if (!dataRef.current.settings.pillbox?.enabled) { showToast('藥盒補充提醒沒有開啟（家屬版 設定）'); return; }
+      update((d) => ({
+        ...d,
+        settings: { ...d.settings, pillbox: { ...d.settings.pillbox, lastRefill: dateKey() } },
+        events: addEvent(d.events, { type: 'refill_done', message: '藥盒已補充（藥盒按鈕）' }),
+      }));
+      triggerAudio('好的，已經記錄藥盒補好了。', 1);
+      showToast('已記錄：藥盒補好了');
+    }
+  }, [markTaken]); // eslint-disable-line
+  // 藥盒接在電腦上（Processing 開在 localhost），所以只有「接藥盒的那台電腦」上的長輩版會去連；長輩的手機不會
+  const hwHere = isHardwareHost();
+  const hw = useHardware(started && data.settings.hwEnabled && hwHere, data.settings.hwUrl, onHwMessage);
+  hwRef.current = hw.send;
+
+  // ---- 補藥：藥盒補藥燈同步；單機模式由這裡通知家屬（伺服器模式由伺服器通知）----
+  const refillList = computeRefill(data, dateKey(now));
+  const needRefill = refillList.length > 0;
+  useEffect(() => {
+    if (hw.status === 'connected') hw.send(`REFILL,${needRefill ? 1 : 0}`);
+  }, [needRefill, hw.status]); // eslint-disable-line
+  useEffect(() => {
+    if (!started || serverMode) return;
+    const due = dueRefillNotices(data, now);
+    if (!due.length) return;
+    const today = dateKey(now);
+    update((d) => ({
+      ...d,
+      refillNotified: { ...(d.refillNotified || {}), ...Object.fromEntries(due.map((r) => [r.key, today])) },
+      events: due.reduce((ev, r) => addEvent(ev, { type: 'refill', message: r.text, key: r.key }), d.events),
+    }));
+  }, [started, serverMode, refillList.map((r) => r.key).join('|'), dateKey(now), now.getHours()]); // eslint-disable-line
+
+  // ---- 心跳：讓家屬端知道長輩端在線 ----
+  useEffect(() => {
+    if (!started) return undefined;
+    const beat = () => {
+      if (serverRef.current) { api('/api/heartbeat', { method: 'POST', body: JSON.stringify({ hw: hw.status }) }).catch(() => {}); return; }
+      try { channel?.postMessage({ type: 'heartbeat', at: Date.now(), hw: hw.status }); } catch (e) {}
+    };
+    beat();
+    const t = setInterval(beat, 15000);
+    const onPing = (e) => { if (e.data?.type === 'ping') beat(); };
+    channel?.addEventListener('message', onPing);
+    return () => { clearInterval(t); channel?.removeEventListener('message', onPing); };
+  }, [started, hw.status, serverMode]);
+
+  // ---- 定時偵測：時間到提醒、未服用重複提醒、超時判定漏服 ----
+  const tick = useCallback(() => {
+    const d = dataRef.current;
+    const t = new Date();
+    const k = dateKey(t);
+    const nm = nowMin(t);
+    setNow(t);
+    if (alertState.current.date !== k) alertState.current = { date: k, slots: {} };
+    const missedNow = [];
+    for (const s of SLOTS) {
+      if (!medsForSlot(d.meds, s.key).length) continue;
+      const rec = d.logs?.[k]?.[s.key];
+      if (rec && (rec.status === 'taken' || rec.status === 'missed')) continue;
+      const due = toMin(d.settings.slots[s.key]);
+      if (nm < due) continue;
+      const dueAt = new Date(t); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
+      if (d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000) continue;
+      const st = alertState.current.slots[s.key] || (alertState.current.slots[s.key] = { count: 0, last: 0, snoozeUntil: 0, lateSent: false });
+
+      if (nm >= due + Number(d.settings.graceMin)) {
+        if (serverRef.current) continue;   // 伺服器模式由伺服器判定漏服並通知
+        // 漏服：記錄並通知家屬
+        update((dd) => ({
+          ...dd,
+          logs: { ...dd.logs, [k]: { ...(dd.logs[k] || {}), [s.key]: { status: 'missed', at: t.toISOString() } } },
+          events: addEvent(dd.events, { type: 'missed', slot: s.key }),
+        }));
+        hwRef.current?.(`MISSED,${s.key}`);
+        setAlarm((a) => (a && a.slot === s.key && a.kind !== 'call' ? null : a));
+        missedNow.push(s.label);
+        continue;
+      }
+      if (alarmRef.current) continue;
+      if (t.getTime() < st.snoozeUntil) continue;
+      const interval = Number(d.settings.repeatMin) * 60000;
+      if (st.count === 0 || t.getTime() - st.last >= interval) {
+        st.count += 1;
+        st.last = t.getTime();
+        const late = st.count > 1;
+        if (late && !st.lateSent && !serverRef.current) {
+          st.lateSent = true;
+          update((dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: s.key }) }));
+        }
+        setAlarm({ kind: late ? 'late' : 'dose', slot: s.key, count: st.count });
+        if (!serverRef.current) pushNotification('吃藥時間到了', `${s.label}的藥：${medsForSlot(d.meds, s.key).map((m) => m.name).join('、')}`);
+        hwRef.current?.(`${late ? 'LATE' : 'REMIND'},${s.key}`);
+        break;
+      }
+    }
+    if (missedNow.length) triggerAudio(`${missedNow.join('、')}的藥已經超過時間，還沒有吃，已經通知家人。`, 3);
+  }, [update, dataRef]);
+
+  useEffect(() => {
+    if (!started) return undefined;
+    tick();
+    const t = setInterval(tick, 10000);
+    return () => clearInterval(t);
+  }, [started, tick]);
+
+  // ---- 家屬手動提醒 ----
+  useEffect(() => {
+    if (!started) return;
+    const pending = (data.calls || []).find((c) => !c.ack && !shownCalls.current.has(c.id));
+    if (pending) {
+      shownCalls.current.add(pending.id);
+      setAlarm({ kind: 'call', callId: pending.id, message: pending.message, slot: pending.slot || null, from: pending.from });
+      if (!serverRef.current) pushNotification('家人提醒', pending.message);
+      hwRef.current?.('CALL');
+    }
+    // 在通知欄或 LINE 已經確認的提醒 → 關掉畫面
+    setAlarm((a) => (a?.kind === 'call' && (data.calls || []).find((c) => c.id === a.callId)?.ack ? null : a));
+  }, [data.calls, started]);
+
+  // ---- 從其他地方記錄的結果（通知欄「我吃了」、LINE、伺服器判定漏服）----
+  const prevLogs = useRef(null);
+  useEffect(() => {
+    const k = dateKey();
+    const today = data.logs?.[k] || {};
+    const prev = prevLogs.current;
+    prevLogs.current = { date: k, logs: today };
+    if (!started || !prev || prev.date !== k) return;
+    const missed = [];
+    SLOTS.forEach((s) => {
+      const before = prev.logs[s.key]?.status;
+      const after = today[s.key]?.status;
+      if (before === after) return;
+      if (after === 'taken') {
+        setAlarm((a) => (a && a.slot === s.key && a.kind !== 'call' ? null : a));
+        if (today[s.key].source !== 'app' && today[s.key].source !== 'arduino' && today[s.key].source !== 'pillbox') hwRef.current?.(`TAKEN,${s.key}`);
+      }
+      if (after === 'missed' && serverRef.current) {
+        setAlarm((a) => (a && a.slot === s.key && a.kind !== 'call' ? null : a));
+        hwRef.current?.(`MISSED,${s.key}`);
+        missed.push(s.label);
+      }
+    });
+    if (missed.length) triggerAudio(`${missed.join('、')}的藥已經超過時間，還沒有吃，已經通知家人。`, 3);
+  }, [data.logs, started]);
+
+  // ---- 開始畫面（瀏覽器需使用者點一下才能發出聲音） ----
+  const start = () => {
+    triggerAudio('您好，用藥提醒已經開啟。', 1);
+    if (serverMode) { if (push.status === 'off') push.enable(); }
+    else { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {} }
+    setStarted(true);
+  };
+
+  if (!started) {
+    return (
+      <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-8 text-center">
+        <PillIcon className="w-24 h-24 mb-6" />
+        <h1 className="text-5xl font-black mb-3">用藥小幫手</h1>
+        <p className="text-2xl opacity-90 mb-10">{data.settings.elderName}，點一下下面的按鈕開始</p>
+        <button onClick={start} className="bg-white text-blue-700 text-4xl font-black px-12 py-8 rounded-[2rem] shadow-2xl active:scale-95 transition-all">開始使用</button>
+        <button onClick={onOpenFamily} className="mt-10 text-white/80 underline text-lg">家屬登入</button>
+      </div>
+    );
+  }
+
+  const today = dateKey(now);
+  const next = SLOTS.find((s) => ['due', 'upcoming'].includes(slotStatus(data, s.key, today, now)));
+  const dateText = `${now.getMonth() + 1} 月 ${now.getDate()} 日　星期${WEEKDAY[now.getDay()]}`;
+
+  return (
+    <div className="min-h-screen bg-gray-50 pb-32">
+      <Toast msg={toast} />
+      {alarm && <AlarmOverlay alarm={alarm} data={data} onTaken={(k) => markTaken(k)} onSnooze={snooze} onAck={ackCall} />}
+      {detail && <MedDetail med={detail} data={data} onClose={() => setDetail(null)} onAsk={() => { setAskPreset({ drug: detail.name, t: Date.now() }); setDetail(null); setTab('search'); }} />}
+
+      <header className="bg-white px-6 pt-8 pb-6 rounded-b-[2rem] shadow-sm">
+        <div className="flex justify-between items-start max-w-xl mx-auto">
+          <div>
+            <div className="text-2xl font-bold text-gray-500">{dateText}</div>
+            <div className="text-6xl font-black text-gray-900 tracking-tight mt-1">{pad(now.getHours())}:{pad(now.getMinutes())}</div>
+            <div className="text-2xl font-bold text-gray-700 mt-1">{data.settings.elderName}，{greeting(now)}</div>
+          </div>
+          <div className="flex flex-col items-end gap-2">
+            <button onClick={onOpenFamily} className="p-3 bg-gray-100 rounded-2xl text-gray-500" aria-label="家屬設定"><LockIcon className="w-7 h-7" /></button>
+            {data.settings.hwEnabled && hwHere && <span className="flex items-center gap-1.5 text-sm font-bold text-gray-500"><span className={`w-3 h-3 rounded-full ${HW_COLOR[hw.status]}`} />藥盒{HW_LABEL[hw.status]}</span>}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-xl mx-auto px-4 mt-5 space-y-4">
+        {tab === 'today' && (
+          <>
+            {serverMode && <PushCard push={push} big role="elder" />}
+            {refillList.some((r) => r.type !== 'pickup') && (
+              <div className="rounded-[1.5rem] bg-yellow-100 border-2 border-yellow-300 p-5">
+                <div className="text-2xl font-black text-yellow-900 flex items-center gap-2"><PillIcon className="w-8 h-8" />藥快吃完了</div>
+                {refillList.filter((r) => r.type !== 'pickup').map((r) => <div key={r.key} className="text-xl text-yellow-900 mt-1">{r.text}</div>)}
+                <div className="text-lg text-yellow-800 mt-2">已經提醒家人幫忙補藥。</div>
+              </div>
+            )}
+            {next ? (
+              <div className={`rounded-[2rem] p-6 text-white ${slotStatus(data, next.key, today, now) === 'due' ? 'bg-orange-500' : 'bg-blue-600'}`}>
+                <div className="text-xl font-bold opacity-90">{slotStatus(data, next.key, today, now) === 'due' ? '現在該吃藥了' : '下一次吃藥'}</div>
+                <div className="text-5xl font-black mt-1">{next.label} {data.settings.slots[next.key]}</div>
+                <div className="text-xl mt-2 opacity-95">{medsForSlot(data.meds, next.key).map((m) => m.name).join('、')}</div>
+                {slotStatus(data, next.key, today, now) === 'due' && (
+                  <button onClick={() => markTaken(next.key)} className="mt-4 w-full bg-white text-orange-600 text-3xl font-black py-5 rounded-2xl active:scale-95 transition-all">我吃了</button>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-[2rem] p-6 bg-green-600 text-white flex items-center gap-4">
+                <CheckCircleIcon className="w-14 h-14" />
+                <div className="text-3xl font-black">今天的藥都處理好了</div>
+              </div>
+            )}
+
+            {SLOTS.map((s) => {
+              const meds = medsForSlot(data.meds, s.key);
+              if (!meds.length) return null;
+              const st = slotStatus(data, s.key, today, now);
+              const rec = data.logs?.[today]?.[s.key];
+              const early = st === 'upcoming' && toMin(data.settings.slots[s.key]) - nowMin(now) <= 60;
+              return (
+                <section key={s.key} className={`rounded-[2rem] border-2 p-5 ${s.card}`}>
+                  <div className="flex justify-between items-center">
+                    <div className={`text-3xl font-black ${s.text}`}>{s.label} <span className="text-2xl">{data.settings.slots[s.key]}</span></div>
+                    <StatusBadge status={st} big />
+                  </div>
+                  <div className="mt-3 space-y-2">
+                    {meds.map((m) => (
+                      <button key={m.id} onClick={() => setDetail(m)} className="w-full text-left bg-white rounded-2xl p-4 shadow-sm active:scale-[0.98] transition-all">
+                        <div className="flex justify-between items-baseline gap-2">
+                          <span className="text-2xl font-black text-gray-900">{m.name}</span>
+                          <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
+                        </div>
+                        <MedTags med={m} big />
+                        <div className="text-base text-blue-600 font-bold mt-2">點我看注意事項 ›</div>
+                      </button>
+                    ))}
+                  </div>
+                  {st === 'taken' && <div className="mt-3 text-xl font-bold text-green-700">已在 {fmtTime(rec.at)} 吃過了</div>}
+                  {st === 'missed' && <div className="mt-3 text-xl font-bold text-red-700">這餐的藥沒有吃到，已通知家人。要不要補吃，請先問家人或藥師。</div>}
+                  {(st === 'due' || early) && (
+                    <button onClick={() => markTaken(s.key)} className={`mt-4 w-full text-white text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all ${s.solid}`}>我吃了</button>
+                  )}
+                </section>
+              );
+            })}
+          </>
+        )}
+        {tab === 'search' && <FDAQuerySystem big preset={askPreset} />}
+      </main>
+
+      <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 p-3">
+        <div className="max-w-xl mx-auto grid grid-cols-2 gap-3">
+          <button onClick={() => setTab('today')} className={`py-4 rounded-2xl text-2xl font-black flex items-center justify-center gap-2 ${tab === 'today' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}><PillIcon className="w-8 h-8" />今天吃藥</button>
+          <button onClick={() => setTab('search')} className={`py-4 rounded-2xl text-2xl font-black flex items-center justify-center gap-2 ${tab === 'search' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}><SearchIcon className="w-8 h-8" />查藥品</button>
+        </div>
+      </nav>
+    </div>
+  );
+};
+
+// =========================================================================
+//                                家屬版
+// =========================================================================
+const emptyMed = () => ({ id: uid(), name: '', dose: '1 顆', slots: ['morning'], meal: '飯後', withWater: true, avoid: [], notes: '', licenseNo: '', insertUrl: '', ingredient: '', startDate: '', endDate: '' });
+
+// =========================================================================
+//                     拍處方箋／藥袋 → 匯入藥品（吃藥提醒）
+// 兩種辨識方式：
+//   AI 辨識（伺服器模式＋設定 GEMINI_API_KEY）：照片交給 Gemini 讀出藥名、用法、天數，準確度較高
+//   本機辨識（不上傳照片）：Tesseract.js 文字辨識＋規則判讀 QD/BID/TID、飯前飯後等
+// 不論哪一種，都要家屬逐項核對後才會匯入。
+// =========================================================================
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+const scriptCache = {};
+const loadScript = (url, globalName) => {
+  if (globalName && window[globalName]) return Promise.resolve();
+  if (!scriptCache[url]) {
+    scriptCache[url] = new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = url;
+      el.async = true;
+      el.onload = resolve;
+      el.onerror = () => { delete scriptCache[url]; reject(new Error('無法載入文字辨識程式（需要網路）')); };
+      document.head.appendChild(el);
+    });
+  }
+  return scriptCache[url];
+};
+
+// 縮小照片：彩色版給 AI、灰階高對比版給 OCR
+// 讀照片：用 FileReader 轉成 data URL（有些預覽環境、內嵌網頁不允許 blob: 網址，會讀不到照片），
+// 讀不到再改用 createImageBitmap；縮小後做一份彩色版（給 AI）和灰階高對比版（給文字辨識）
+const readAsDataURL = (file) => new Promise((resolve, reject) => {
+  const fr = new FileReader();
+  fr.onload = () => resolve(fr.result);
+  fr.onerror = () => reject(new Error('讀不到這個檔案'));
+  fr.readAsDataURL(file);
+});
+const loadImg = (src) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => resolve(img);
+  img.onerror = () => reject(new Error('decode'));
+  img.src = src;
+});
+const prepareRxImage = async (file, maxSide = 1800) => {
+  if (/heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name || '')) {
+    throw new Error('這是 iPhone 的 HEIC 格式照片，瀏覽器讀不了。請改按「拍照」直接拍，或先把照片轉成 JPG／PNG（截圖也可以）');
+  }
+  let source = null;
+  let preview = '';
+  try {
+    preview = await readAsDataURL(file);
+    source = await loadImg(preview);
+  } catch (e) {
+    try { source = await createImageBitmap(file); } catch (e2) { source = null; }
+  }
+  if (!source) throw new Error(`讀取照片失敗：這個檔案（${file.type || '未知格式'}）無法開啟，請改用 JPG 或 PNG`);
+  const sw = source.width;
+  const sh = source.height;
+  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * scale));
+  const h = Math.max(1, Math.round(sh * scale));
+  const color = document.createElement('canvas');
+  color.width = w; color.height = h;
+  const cx = color.getContext('2d');
+  cx.fillStyle = '#fff';               // 透明背景的 PNG 先鋪白底
+  cx.fillRect(0, 0, w, h);
+  cx.drawImage(source, 0, 0, w, h);
+  // 灰階＋拉高對比（逐點計算，Safari 不支援 canvas filter）
+  const gray = document.createElement('canvas');
+  gray.width = w; gray.height = h;
+  const gx = gray.getContext('2d');
+  const px = cx.getImageData(0, 0, w, h);
+  const d = px.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const v = Math.max(0, Math.min(255, (y - 128) * 1.6 + 128));
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  gx.putImageData(px, 0, 0);
+  const jpegUrl = color.toDataURL('image/jpeg', 0.85);
+  return { url: preview || jpegUrl, color, gray, jpeg: jpegUrl.split(',')[1] };
+};
+
+let rxOcrWorker = null;
+const runRxOCR = async (canvas, onProgress) => {
+  await loadScript(TESSERACT_URL, 'Tesseract');
+  if (!rxOcrWorker) {
+    rxOcrWorker = window.Tesseract.createWorker('chi_tra+eng', 1, {
+      logger: (m) => { if (m.status === 'recognizing text') rxOcrWorker.onProgress?.(m.progress); },
+    });
+  }
+  rxOcrWorker.onProgress = onProgress;
+  let worker;
+  try {
+    worker = await rxOcrWorker;
+  } catch (e) {
+    rxOcrWorker = null;
+    // 預覽視窗、內嵌網頁常禁止建立背景程式（Worker），文字辨識就無法執行
+    if (/worker|blob|SecurityError|cannot be accessed/i.test(`${e?.name} ${e?.message}`)) {
+      throw Object.assign(new Error('這個視窗不允許執行文字辨識（常見於預覽視窗）。請把 index.html 下載後用 Chrome／Safari 開啟，或改用下方「直接輸入藥袋上的文字」'), { sandbox: true });
+    }
+    throw e;
+  }
+  const { data } = await worker.recognize(canvas);
+  return data.text || '';
+};
+const inSandboxPreview = () => { try { return /claudeusercontent\.com$/i.test(window.location.hostname) || window.self !== window.top; } catch (e) { return true; } };
+
+// ---- 用法代碼 → 早／中／晚 ----
+const FREQ_INFO = {
+  QD: { slots: ['morning'], label: '一天一次' },
+  QAM: { slots: ['morning'], label: '每天早上' },
+  QN: { slots: ['evening'], label: '每天晚上' },
+  HS: { slots: ['evening'], label: '睡前', meal: '睡前' },
+  BID: { slots: ['morning', 'evening'], label: '一天兩次' },
+  TID: { slots: ['morning', 'noon', 'evening'], label: '一天三次' },
+  QID: { slots: ['morning', 'noon', 'evening'], label: '一天四次', warn: '一天四次：App 只有早中晚三個時段，第四次（通常是睡前）請另外留意' },
+  QOD: { slots: ['morning'], label: '隔天一次', warn: '隔天吃一次：App 目前會每天提醒，請改成正確的日子或另外留意' },
+  QW: { slots: [], label: '每週一次', warn: '每週一次：App 目前無法每週提醒，請另外記錄' },
+  PRN: { slots: [], label: '需要時使用', warn: '需要時才吃（PRN）：預設不設定定時提醒' },
+};
+const freqToSlots = (code) => FREQ_INFO[String(code || '').toUpperCase()] || null;
+
+const toHalfWidth = (s) => String(s || '').replace(/[！-～]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/　/g, ' ');
+const CN_NUM = { 半: '0.5', 一: '1', 二: '2', 兩: '2', 三: '3', 四: '4' };
+
+const RX_SKIP = /(姓名|性別|生日|出生|身分證|身份證|病歷|科別|醫院|診所|藥局|電話|地址|日期|醫師|藥師|調劑|健保|處方箋|總量|合計|費用|部分負擔|診斷|領藥|慢性|連續|就醫序號|ICD|條碼|外觀|Appearance|用途|Indications|副作用|Side effects|警語|注意事項|Warnings|Telephone|FAX|E-mail|Counseling|分機|Prescription No|處方期限|Use Before|Dispensing)/i;
+const RX_DRUG = /([A-Za-z][A-Za-z\-'.]{2,}.*?\d+(\.\d+)?\s*(mg|mcg|μg|ug|g|ml|iu|%)|[A-Za-z][A-Za-z\-'.]{2,}.*\b(tab|tabs|cap|caps|f\.?c\.?|s\.?c\.?|inj)\b|[一-鿿]{2,14}(錠|膠囊|膜衣錠|糖衣錠|口溶錠|持續性藥效錠|緩釋錠|顆粒|散|液|糖漿|軟膏|乳膏|貼片|滴劑))/i;
+
+const detectFreq = (t) => {
+  const s = ` ${t.toUpperCase()} `;
+  if (/\bPRN\b|需要時|必要時|疼痛時|發燒時|不舒服時/.test(s)) return 'PRN';
+  if (/\b(QID|Q6H)\b|一[天日]四次|每[天日]四次/.test(s)) return 'QID';
+  if (/\b(TID|Q8H)\b|一[天日]三次|每[天日]三次|三餐/.test(s)) return 'TID';
+  if (/\b(BID|Q12H)\b|一[天日][兩二]次|每[天日][兩二]次|早晚各/.test(s)) return 'BID';
+  if (/\bQOD\b|隔[天日]/.test(s)) return 'QOD';
+  if (/\bQW\b|每週|每周/.test(s)) return 'QW';
+  if (/\bHS\b|睡前/.test(s)) return 'HS';
+  if (/\b(QN|QPM)\b|每晚|晚上一次/.test(s)) return 'QN';
+  if (/\bQAM\b|早上一次/.test(s)) return 'QAM';
+  if (/\bQD\b|一[天日]一次|每[天日]一次/.test(s)) return 'QD';
+  return '';
+};
+const detectMeal = (t) => {
+  const s = ` ${t.toUpperCase()} `;
+  if (/\bAC\b|飯前|餐前|空腹/.test(s)) return '飯前';
+  if (/\bCC\b|隨餐|餐中|與餐/.test(s)) return '隨餐';
+  if (/\bPC\b|飯後|餐後/.test(s)) return '飯後';
+  if (/\bHS\b|睡前/.test(s)) return '睡前';
+  return '';
+};
+const detectDose = (t) => {
+  // 文字辨識常把 1 讀成 l、I 或 |
+  const s = t.replace(/總量.*$/, '').replace(/(每次|每回)\s*[lI|]\s*(?=[顆粒錠包片])/g, '$1 1 ');
+  let m = s.match(/每次\s*(\d+(?:\.\d+)?|\d+\/\d+|[半一二兩三四])\s*(顆|粒|錠|包|片|ml|cc|c\.c\.|滴|匙|格)/i);
+  if (!m) m = s.match(/(\d+(?:\.\d+)?|\d+\/\d+)\s*(#|tab|tabs|cap|caps|粒|顆|錠|包|片)(?![一-鿿]*天)/i);
+  if (!m) return '';
+  let n = CN_NUM[m[1]] || m[1];
+  if (n === '1/2' || n === '0.5') n = '半';
+  const unit = /#|tab|粒|錠/i.test(m[2]) ? '顆' : /cap/i.test(m[2]) ? '顆' : m[2];
+  return n === '半' ? `半${unit}` : `${n} ${unit}`;
+};
+const detectDays = (t) => {
+  const m = t.match(/(\d{1,3})\s*(天|日)份?/) || t.match(/[x×*]\s*(\d{1,3})\s*D\b/i) || t.match(/\b(\d{1,3})\s*D(AYS?)?\b/i);
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 && n <= 120 ? n : 0;
+};
+
+// 藥袋格式（一個藥袋一種藥，有「藥名」「用法」欄位，例如醫院藥袋）
+const RX_FORM = '(?:膜衣錠|糖衣錠|口溶錠|持續性藥效錠|緩釋錠|腸溶錠|錠|軟膠囊|膠囊|顆粒|散|液|糖漿|軟膏|乳膏|貼片|滴劑)';
+// 欄位標題判斷：去掉空白與括號後再比對（文字辨識常把中文拆成「藥 名」、括號變成 [ ]）
+const compactLine = (l) => l.replace(/[\s【】\[\]〔〕()（）:：|]/g, '');
+const RX_NOT_NAME = /verify|please|pharmacy|核對|領藥後|點清/i;
+const parseRxBag = (lines) => {
+  const iName = lines.findIndex((l) => !RX_NOT_NAME.test(l) && (/^(藥名|藥品名稱|品名)/.test(compactLine(l)) || /^\W*Medication\b/i.test(l)));
+  const iUse = lines.findIndex((l, i) => i > iName && /^(用法|Instruction)/i.test(compactLine(l)));
+  if (iName < 0 || iUse < 0) return null;
+  const nameLines = [];
+  for (let i = iName; i < iUse; i++) {
+    if (/外觀|Appearance/i.test(compactLine(lines[i]))) break;
+    nameLines.push(lines[i]);
+  }
+  const useLines = [];
+  for (let i = iUse; i < Math.min(lines.length, iUse + 5); i++) {
+    if (i > iUse && /^(臨床)?用途|Indications|警語|Warnings|副作用|主副作用|Sideeffects|外觀|其他說明|備註/i.test(compactLine(lines[i]))) break;
+    useLines.push(lines[i]);
+  }
+  const block = nameLines.join(' ')
+    .replace(/[【\[]\s*[^】\]]{1,8}\s*[】\]]/g, ' ')           // 【藥 名】這類欄位標題
+    .replace(/藥品名稱|藥品名|藥\s*名|品名|Medication|藥庫|[:：]/gi, ' ')
+    .replace(/[{｛]\s*複方\s*[}｝]|[★☆＊]/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  // 英文商品名＋含量（先去掉總量「28粒」「30 TAB」這類數字）；含量被雜訊打斷時只留商品名
+  const blockEn = block.replace(/\d+\s*(粒|顆|錠|包|支|瓶)/g, ' ').replace(/\b\d+\s*(TAB|TABS|CAP|CAPS)\b/g, ' ').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
+  const brand = (blockEn.match(/[A-Za-z][A-Za-z.'\-]+(?:\s+[A-Za-z][A-Za-z.'\-]*)*/) || [])[0] || '';
+  const withStrength = (blockEn.match(/[A-Za-z][A-Za-z.'\-]*(?:\s+[A-Za-z][A-Za-z.'\-]*)*\s*[\d.]+(?:\s*[&/+]\s*[\d.]+)*\s*(?:mg|mcg|μg|g|ml|iu)/i) || [])[0] || '';
+  const en = withStrength && withStrength.startsWith(brand) ? withStrength : brand;
+  const zhAll = block.match(new RegExp(`[\\u4e00-\\u9fff]{2,12}${RX_FORM}`, 'g')) || [];
+  const zh = zhAll.find((z) => !new RegExp(`^${RX_FORM}$`).test(z)) || '';
+  let name = [en.trim(), zh].filter(Boolean).join(' ');
+  if (!name) name = block.replace(/\([^)]*\)/g, '').slice(0, 40).trim();
+  const use = useLines.join(' ').replace(/用\s*法\s*用?\s*量?|Instruction/gi, ' ');
+  // 天數可能寫在別的欄位：【天數】30 天、給藥日數 28
+  const all = lines.map(compactLine).join(' ');
+  const daysField = (all.match(/(?:天數|日數|給藥天數)(\d{1,3})/) || [])[1];
+  return [{ name, dose: detectDose(use), freq: detectFreq(use), meal: detectMeal(use), days: detectDays(use) || Number(daysField) || 0, notes: '', nameEv: block, useEv: use.replace(/\s+/g, ' ').trim(), daysEv: daysField ? `天數 ${daysField}` : '' }];
+};
+
+// 從辨識文字挑出「可能是藥名」的幾行，讓使用者辨識錯時可以點選替換
+const rxNameCandidates = (rawText) => {
+  const lines = normalizeRxLines(rawText);
+  const out = [];
+  lines.forEach((l) => {
+    if (RX_NOT_NAME.test(l) || RX_SKIP.test(l)) return;
+    const c = l.replace(/[【\[]\s*[^】\]]{1,8}\s*[】\]]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/[A-Za-z]{3,}.*\d+(\.\d+)?\s*(mg|mcg|g|ml)/i.test(c) || new RegExp(`[\\u4e00-\\u9fff]{2,12}${RX_FORM}`).test(c)) out.push(c.slice(0, 40));
+  });
+  return [...new Set(out)].slice(0, 6);
+};
+
+// 文字辨識結果整理：全形轉半形、去掉中文字之間多餘的空白（「每 晚 使 用」→「每晚使用」）
+const normalizeRxLines = (rawText) => toHalfWidth(rawText).split('\n')
+  .map((l) => l.replace(/[|｜]/g, ' ').replace(/\s+/g, ' ')
+    .replace(/([一-鿿【】，。、])\s+(?=[一-鿿【】，。、])/g, '$1').trim())
+  .filter(Boolean);
+
+// 本機規則判讀：從辨識文字找出每一種藥的名稱、劑量、用法
+const parseRxText = (rawText) => {
+  const lines = normalizeRxLines(rawText);
+  const bag = parseRxBag(lines);
+  if (bag) return bag;
+  const isDrug = (l) => RX_DRUG.test(l) && !RX_SKIP.test(l);
+  const items = [];
+  const globalDays = detectDays(lines.filter((l) => /給藥|日數|天數|天份|日份|共|總量/.test(l)).join(' '));
+  lines.forEach((line, i) => {
+    if (!isDrug(line)) return;
+    const ctxLines = [line];
+    for (let j = i + 1; j < Math.min(lines.length, i + 4) && !isDrug(lines[j]) && !RX_SKIP.test(lines[j]); j++) ctxLines.push(lines[j]);
+    const ctx = ctxLines.join(' ');
+    // 藥名：去掉開頭編號，切掉用法／劑量之後的文字
+    let name = line.replace(/^\(?\d{1,2}[).、\s]\s*/, '').replace(/^(藥品名稱|藥名|品名|商品名)\s*[:：]?\s*/, '');
+    const cut = name.search(/\s(QD|QID|TID|BID|HS|QN|QAM|QOD|PRN|AC|PC|Q\d{1,2}H|每次|每日|每天|一天|一日|飯前|飯後|口服|PO)\b|每次|每天|一天|一日|每日|飯[前後]/i);
+    if (cut > 2) name = name.slice(0, cut);
+    name = name.replace(/(\s+(\d+(\.\d+)?|\d+\/\d+)\s*(#|顆|粒|錠|包|tab|tabs|cap|caps))+\s*$/i, '').trim();
+    const code = detectFreq(ctx);
+    const meal = detectMeal(ctx);
+    items.push({ name, dose: detectDose(ctx), freq: code, meal, days: detectDays(ctx) || globalDays, notes: '', nameEv: line, useEv: ctx });
+  });
+  return items;
+};
+
+// 把 AI／規則辨識結果整理成可編輯的資料
+// 文字 a 能不能在文字 b 裡「大致找到」：a 對 b 中任一段文字的最小編輯距離（容許辨識錯字），換算成 0～1 的吻合度
+const supportRatio = (a, b) => {
+  const x = compactLine(toHalfWidth(a)).toLowerCase().slice(0, 60);
+  const y = compactLine(toHalfWidth(b)).toLowerCase();
+  if (!x || !y) return null;
+  let prev = new Array(y.length + 1).fill(0);           // 第一列全 0：可以從 b 的任何位置開始比對
+  for (let i = 1; i <= x.length; i++) {
+    const cur = new Array(y.length + 1);
+    cur[0] = i;
+    for (let j = 1; j <= y.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return Math.max(0, 1 - Math.min(...prev) / x.length);
+};
+
+// AI 回傳 → 只採用「照片原文」，用法由本機規則從原文判斷（AI 只負責抄字，不負責解讀）
+const fromAI = (m) => {
+  const use = m.usageEvidence || '';
+  const rule = { dose: detectDose(use), freq: detectFreq(use), meal: detectMeal(use), days: detectDays(use) };
+  const aiFreq = String(m.freq || '').toUpperCase();
+  const flags = [];
+  if (!use) flags.push('AI 沒有抄到用法原文，時段、劑量請對照藥袋自己填');
+  if (rule.freq && aiFreq && freqToSlots(aiFreq) && aiFreq !== rule.freq) flags.push(`AI 判斷「${freqToSlots(aiFreq).label}」，但用法原文看起來是「${freqToSlots(rule.freq).label}」，已採用原文，請確認`);
+  // 原文判斷不出來的欄位，不採用 AI 的推測，留空讓人填
+  return {
+    name: m.name || '', dose: rule.dose, freq: rule.freq, meal: rule.meal,
+    days: rule.days || (m.daysEvidence && detectDays(m.daysEvidence)) || (m.daysEvidence && Number((m.daysEvidence.match(/\d{1,3}/) || [])[0])) || 0,
+    notes: '', nameEv: m.nameEvidence || m.name || '', useEv: use, daysEv: m.daysEvidence || '', flags,
+  };
+};
+
+// 把辨識結果整理成可編輯的資料：找不到依據的欄位一律留空，不自動帶預設值
+const toRxDraft = (it) => {
+  const info = freqToSlots(it.freq);
+  const warns = [...(it.flags || [])];
+  if (!it.name) warns.push('沒有辨識到藥名');
+  if (!info) warns.push('用法原文看不出一天吃幾次，請對照藥袋選時段');
+  else if (info.warn) warns.push(info.warn);
+  if (!it.dose) warns.push('用法原文看不出每次吃多少，請填寫');
+  const meal = it.meal || info?.meal || '';
+  if (!meal) warns.push('用法原文沒寫飯前或飯後，請選擇（沒寫可選「不限」）');
+  return {
+    key: uid(),
+    include: !!it.name && it.freq !== 'PRN',
+    confirmed: false,
+    name: String(it.name || '').trim(),
+    dose: it.dose || '',
+    slots: info ? [...info.slots] : [],
+    meal: MEAL_OPTIONS.includes(meal) ? meal : '',
+    days: Number(it.days) || 0,
+    freqLabel: info?.label || '',
+    notes: it.notes || '',
+    nameEv: it.nameEv || '',
+    useEv: it.useEv || '',
+    daysEv: it.daysEv || '',
+    support: null,
+    warns,
+  };
+};
+
+const addDays = (day, n) => { const d = new Date(`${day}T00:00:00`); d.setDate(d.getDate() + n); return dateKey(d); };
+const normName = (s) => String(s || '').toLowerCase().replace(/[（(].*?[）)]/g, '').replace(/[\s\-.]/g, '');
+
+const RxImport = ({ serverMode, existingMeds = [], onImport, onClose }) => {
+  const [stage, setStage] = useState('pick');   // pick → working → review
+  const [useAI, setUseAI] = useState(false);   // 預設不用 AI：照片不離開手機
+  const [photo, setPhoto] = useState(null);
+  const [progress, setProgress] = useState({ text: '', pct: 0 });
+  const [drafts, setDrafts] = useState([]);
+  const [meta, setMeta] = useState({ mode: '', text: '', note: '' });
+  const [error, setError] = useState('');
+  const [typed, setTyped] = useState('');
+  const [zoom, setZoom] = useState(false);
+  const sandbox = inSandboxPreview();
+  const camRef = useRef(null);
+  const albumRef = useRef(null);
+  const existing = new Set(existingMeds.map((m) => normName(m.name)));
+
+  const handleFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setStage('working');
+    let prep;
+    try { prep = await prepareRxImage(file); } catch (err) { setError(err.message); setStage('pick'); return; }
+    setPhoto(prep.url);
+
+    let items = null;
+    let mode = '';
+    let note = '';
+    let text = '';
+    if (useAI && serverMode) {
+      setProgress({ text: 'AI 正在讀處方箋…', pct: 0 });
+      try {
+        const r = await api('/api/prescription/parse', { method: 'POST', body: JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' }) });
+        const j = await r.json();
+        if (r.ok && Array.isArray(j.medications)) { items = j.medications.map(fromAI); mode = 'AI 辨識'; text = (j.lines || []).join('\n') || j.rawText || ''; }
+        else note = j.error ? `AI 辨識無法使用（${j.error}），改用本機辨識` : 'AI 辨識無法使用，改用本機辨識';
+      } catch (err) { note = 'AI 辨識連不上，改用本機辨識'; }
+    }
+    if (!items) {
+      setProgress({ text: '文字辨識中…（第一次要下載辨識程式，會比較久）', pct: 0 });
+      try {
+        text = await runRxOCR(prep.gray, (p) => setProgress({ text: '文字辨識中…', pct: p }));
+        items = parseRxText(text);
+        mode = '本機辨識';
+      } catch (err) {
+        setError(`${note ? note + '；' : ''}${err.message}`);
+        setStage('pick');
+        return;
+      }
+    }
+    let drafts = items.map(toRxDraft);
+    // AI 模式：再用本機文字辨識交叉比對，AI 抄的字在照片上找不到 → 很可能是 AI 幻覺
+    if (mode === 'AI 辨識') {
+      setProgress({ text: '用本機文字辨識交叉檢查…', pct: 0 });
+      try {
+        const ocr = await runRxOCR(prep.gray, (p) => setProgress({ text: '用本機文字辨識交叉檢查…', pct: p }));
+        drafts = drafts.map((d) => {
+          const sn = supportRatio(d.nameEv || d.name, ocr);
+          const su = d.useEv ? supportRatio(d.useEv, ocr) : null;
+          const warns = [...d.warns];
+          if (sn !== null && sn < 0.5) warns.unshift('本機辨識在照片上找不到這個藥名，可能是 AI 看錯或編造，請仔細核對');
+          if (su !== null && su < 0.5) warns.unshift('本機辨識在照片上找不到這段用法文字，可能是 AI 看錯，請仔細核對');
+          return { ...d, support: Math.min(sn ?? 1, su ?? 1), warns, include: d.include && !(sn !== null && sn < 0.5) };
+        });
+        if (!text) text = ocr;
+      } catch (err) {
+        note = '無法用本機辨識交叉檢查（這個視窗不支援），請自己仔細核對';
+      }
+    }
+    setDrafts(drafts);
+    setMeta({ mode, text, note, cands: rxNameCandidates(text) });
+    setStage('review');
+  };
+
+  // 不拍照：直接輸入或貼上藥袋／處方箋上的文字，用同一套規則判讀
+  const parseTyped = () => {
+    const items = parseRxText(typed);
+    setError('');
+    setPhoto(null);
+    setDrafts(items.map((d) => ({ ...toRxDraft(d), confirmed: true })));
+    setMeta({ mode: '輸入文字', text: typed, note: '', cands: [] });
+    setStage('review');
+  };
+
+  const upd = (key, patch) => setDrafts((ds) => ds.map((d) => (d.key === key ? { ...d, ...patch } : d)));
+  const toggleSlot = (d, k) => upd(d.key, { slots: d.slots.includes(k) ? d.slots.filter((x) => x !== k) : [...d.slots, k] });
+  const complete = (d) => d.name.trim() && d.dose.trim() && d.slots.length && d.meal;
+  const ready = drafts.filter((d) => d.include && complete(d) && d.confirmed);
+  const blocked = drafts.filter((d) => d.include && !complete(d));
+  const unconfirmed = drafts.filter((d) => d.include && complete(d) && !d.confirmed);
+
+  const doImport = () => {
+    const today = dateKey();
+    onImport(ready.map((d) => ({
+      ...emptyMed(),
+      name: d.name.trim(),
+      dose: d.dose,
+      slots: SLOTS.map((s) => s.key).filter((k) => d.slots.includes(k)),
+      meal: d.meal,
+      withWater: true,
+      notes: [d.notes, `處方箋匯入 ${today.slice(5).replace('-', '/')}${d.freqLabel ? `，${d.freqLabel}` : ''}${d.days ? `，共 ${d.days} 天` : ''}`].filter(Boolean).join('；'),
+      startDate: today,
+      endDate: d.days ? addDays(today, d.days - 1) : '',
+      // 有天數就推算領到的數量（每次劑量 × 一天次數 × 天數），之後每吃一次自動扣
+      stock: d.days ? Math.round(parseDoseNum(d.dose) * d.slots.length * d.days * 100) / 100 : '',
+    })));
+  };
+
+  const input = 'w-full border-2 border-gray-200 rounded-xl px-3 py-2 focus:border-blue-500 outline-none';
+  return (
+    <div className="fixed inset-0 z-50 bg-gray-900/60 flex items-end sm:items-center justify-center" onClick={onClose}>
+      <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[92vh] overflow-y-auto space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-black flex items-center gap-2"><CameraIcon className="w-6 h-6 text-blue-600" />拍處方箋匯入藥品</h3>
+          <button onClick={onClose} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon /></button>
+        </div>
+        <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFile} data-testid="rx-camera" />
+        <input ref={albumRef} type="file" accept="image/*" className="hidden" onChange={handleFile} data-testid="rx-album" />
+
+        {stage === 'pick' && (
+          <>
+            <p className="text-sm text-gray-600">可以拍醫院開的處方箋，或藥局給的藥袋。辨識完會讓你逐項核對，確認後才會加入用藥清單並開始提醒。</p>
+            <div className="grid grid-cols-2 gap-3">
+              <button onClick={() => camRef.current?.click()} className="bg-blue-600 text-white font-black py-4 rounded-2xl flex flex-col items-center gap-1"><CameraIcon className="w-8 h-8" />拍照</button>
+              <button onClick={() => albumRef.current?.click()} className="bg-blue-50 text-blue-700 font-black py-4 rounded-2xl flex flex-col items-center gap-1"><PlusIcon className="w-8 h-8" />從相簿選</button>
+            </div>
+            <ul className="text-sm text-gray-600 space-y-1 bg-gray-50 rounded-xl p-3">
+              <li>・整張平放、光線充足、不要反光</li>
+              <li>・一次拍一張，藥名和用法那一區要清楚</li>
+              <li>・藥袋只會有一種藥，多種藥請分開拍</li>
+            </ul>
+            {serverMode ? (
+              <label className="flex items-center justify-between bg-gray-50 rounded-xl p-3 gap-3">
+                <span className="text-sm text-gray-700"><b>使用 AI 辨識</b>（較準確，但<b>照片會上傳到雲端</b>給 Google Gemini 處理；預設關閉，照片只在手機上辨識）</span>
+                <ToggleSwitch checked={useAI} onChange={() => setUseAI(!useAI)} />
+              </label>
+            ) : (
+              <p className="text-xs text-gray-500">單機展示模式使用本機文字辨識（照片不會上傳）。伺服器模式設定 GEMINI_API_KEY 後可用更準確的 AI 辨識。</p>
+            )}
+            {error && <div className="bg-red-50 text-red-700 rounded-xl p-3 text-sm font-bold">{error}</div>}
+            {sandbox && !useAI && !error && (
+              <div className="bg-amber-50 text-amber-900 rounded-xl p-3 text-sm">目前在預覽視窗或內嵌網頁中，拍照後的文字辨識可能無法執行。可以用下方「直接輸入藥袋上的文字」，或把 index.html 下載後用 Chrome／Safari 開啟。</div>
+            )}
+            <details className="bg-gray-50 rounded-xl p-3" open={sandbox || !!error}>
+              <summary className="font-bold text-gray-700 cursor-pointer">直接輸入藥袋上的文字</summary>
+              <p className="text-xs text-gray-500 mt-2">照著藥袋打藥名和用法，一種藥一行，例如：</p>
+              <p className="text-xs text-gray-600 bg-white rounded-lg p-2 mt-1">糖倍平膜衣錠 每天兩次 早晚飯後 每次1粒 共14天<br />Norvasc 5mg 1# QD PC 28天</p>
+              <textarea value={typed} onChange={(e) => setTyped(e.target.value)} rows={3} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-2 focus:border-blue-500 outline-none" placeholder="在這裡輸入或貼上" aria-label="藥袋文字" />
+              <button onClick={parseTyped} disabled={!typed.trim()} className="mt-2 w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl">判讀文字</button>
+            </details>
+          </>
+        )}
+
+        {stage === 'working' && (
+          <div className="text-center py-6">
+            {photo && <img src={photo} alt="處方箋照片" className="mx-auto max-h-48 rounded-xl mb-4" />}
+            <div className="font-black text-gray-800">{progress.text}</div>
+            <div className="h-2 bg-gray-100 rounded-full mt-3 overflow-hidden"><div className="h-full bg-blue-500 transition-all" style={{ width: `${Math.max(8, Math.round(progress.pct * 100))}%` }} /></div>
+          </div>
+        )}
+
+        {stage === 'review' && (
+          <>
+            <div className="flex gap-3 items-start">
+              {photo && (
+                <button onClick={() => setZoom(!zoom)} className="shrink-0" aria-label="放大照片">
+                  <img src={photo} alt="處方箋照片" className="w-20 h-20 object-cover rounded-xl bg-gray-100" />
+                  <span className="block text-xs text-blue-600 font-bold mt-1">{zoom ? '收起' : '放大對照'}</span>
+                </button>
+              )}
+              <div className="text-sm">
+                <div className="font-black text-gray-800 text-base">{drafts.length ? `辨識到 ${drafts.length} 種藥，請逐項核對` : '沒有辨識到藥品'}</div>
+                <div className="text-gray-500">方式：{meta.mode}</div>
+                {meta.note && <div className="text-amber-700 font-bold">{meta.note}</div>}
+              </div>
+            </div>
+            {zoom && photo && <img src={photo} alt="處方箋照片放大" className="w-full rounded-xl border border-gray-200" onClick={() => setZoom(false)} />}
+            {drafts.length > 0 && (
+              <p className="text-xs text-gray-600 bg-blue-50 rounded-xl p-3">辨識結果只填「照片上真的有寫」的內容，找不到的欄位會空著讓你填。每一項都要對照藥袋確認後打勾，才能匯入。</p>
+            )}
+            {drafts.length === 0 && (
+              <p className="text-sm text-gray-600 bg-amber-50 rounded-xl p-3">請把藥名和用法那一區拍清楚再試一次，或改用「新增藥品」手動輸入。</p>
+            )}
+            {drafts.map((d) => (
+              <div key={d.key} className={`rounded-2xl border-2 p-4 space-y-2 ${d.include ? 'border-blue-200 bg-white' : 'border-gray-200 bg-gray-50 opacity-70'}`}>
+                <label className="flex items-center gap-2 font-bold text-gray-700">
+                  <input type="checkbox" checked={d.include} onChange={() => upd(d.key, { include: !d.include })} className="w-5 h-5" aria-label={`匯入 ${d.name}`} />匯入這一項
+                  {d.freqLabel && <span className="ml-auto text-xs bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full">{d.freqLabel}</span>}
+                </label>
+                <input className={`${input} font-black`} value={d.name} onChange={(e) => upd(d.key, { name: e.target.value, confirmed: false })} placeholder="藥名" aria-label="藥名" />
+                {d.nameEv && d.nameEv !== d.name && <div className="text-xs text-gray-500">照片原文：「{d.nameEv.slice(0, 60)}」</div>}
+                {meta.cands?.filter((c) => c !== d.name).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 items-center">
+                    <span className="text-xs text-gray-500">藥名不對？點選：</span>
+                    {meta.cands.filter((c) => c !== d.name).map((c) => (
+                      <button key={c} onClick={() => upd(d.key, { name: c, include: true })} className="text-xs bg-gray-100 text-gray-700 rounded-full px-2.5 py-1 font-bold">{c}</button>
+                    ))}
+                  </div>
+                )}
+                {existing.has(normName(d.name)) && <div className="text-xs text-amber-700 font-bold">用藥清單已有同名藥品，匯入會再新增一筆</div>}
+                <div className="grid grid-cols-3 gap-2">
+                  <input className={`${input} ${d.dose ? '' : 'border-amber-300 bg-amber-50'}`} value={d.dose} onChange={(e) => upd(d.key, { dose: e.target.value })} placeholder="每次幾顆" aria-label="每次劑量" />
+                  <select className={`${input} ${d.meal ? '' : 'border-amber-300 bg-amber-50'}`} value={d.meal} onChange={(e) => upd(d.key, { meal: e.target.value })} aria-label="服用方式">
+                    <option value="">請選擇</option>
+                    {MEAL_OPTIONS.map((o) => <option key={o}>{o}</option>)}
+                  </select>
+                  <label className="flex items-center gap-1 text-sm text-gray-600"><input className={input} type="number" min="0" value={d.days || ''} onChange={(e) => upd(d.key, { days: Math.max(0, Number(e.target.value) || 0) })} placeholder="天數" aria-label="天數" />天</label>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {SLOTS.map((s) => (
+                    <button key={s.key} onClick={() => toggleSlot(d, s.key)} className={`py-2 rounded-xl font-bold border-2 text-sm ${d.slots.includes(s.key) ? `${s.solid} text-white border-transparent` : 'bg-white text-gray-500 border-gray-200'}`}>{s.label}</button>
+                  ))}
+                </div>
+                {d.useEv && <div className="text-xs text-gray-500">用法原文：「{d.useEv.slice(0, 80)}」</div>}
+                {d.warns.length > 0 && (
+                  <div className="text-xs text-amber-800 bg-amber-50 rounded-lg p-2 space-y-0.5">{d.warns.map((w) => <div key={w}>・{w}</div>)}</div>
+                )}
+                {d.include && (
+                  <label className={`flex items-center gap-2 rounded-xl p-2.5 font-bold text-sm ${d.confirmed ? 'bg-green-50 text-green-800' : 'bg-gray-100 text-gray-700'}`}>
+                    <input type="checkbox" checked={d.confirmed} onChange={() => upd(d.key, { confirmed: !d.confirmed })} className="w-5 h-5" aria-label={`已核對 ${d.name}`} />我已對照藥袋，確認這一項正確
+                  </label>
+                )}
+              </div>
+            ))}
+            {meta.text && (
+              <details className="bg-gray-50 rounded-xl p-3">
+                <summary className="text-sm font-bold text-gray-600 cursor-pointer">看辨識到的原始文字</summary>
+                <pre className="mt-2 text-xs text-gray-600 whitespace-pre-wrap max-h-40 overflow-y-auto">{meta.text}</pre>
+              </details>
+            )}
+            <p className="text-xs text-gray-500">辨識可能出錯，請對照處方箋或藥袋確認藥名、劑量和時段。填了天數的藥，吃完最後一天就會自動停止提醒。</p>
+            {blocked.length > 0 && <div className="text-sm text-red-600 font-bold">有 {blocked.length} 項還沒填完藥名、劑量、時段或飯前飯後</div>}
+            {unconfirmed.length > 0 && <div className="text-sm text-amber-700 font-bold">還有 {unconfirmed.length} 項沒打勾確認</div>}
+            <div className="grid grid-cols-2 gap-3">
+              <button onClick={() => { setStage('pick'); setDrafts([]); }} className="bg-gray-100 text-gray-700 font-black py-3.5 rounded-2xl">重新拍</button>
+              <button onClick={doImport} disabled={!ready.length} className="bg-blue-600 disabled:bg-gray-300 text-white font-black py-3.5 rounded-2xl">匯入 {ready.length} 種藥</button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+if (typeof window !== 'undefined') window.__medcareRx = { parseRxText, toRxDraft, freqToSlots, fromAI, supportRatio };
+
+const MedEditor = ({ med, onSave, onClose }) => {
+  const [m, setM] = useState(med);
+  const [avoidText, setAvoidText] = useState((med.avoid || []).join('、'));
+  const set = (k, v) => setM((p) => ({ ...p, [k]: v }));
+  const toggleSlot = (k) => set('slots', m.slots.includes(k) ? m.slots.filter((x) => x !== k) : [...m.slots, k]);
+  const save = () => {
+    if (!m.name.trim() || !m.slots.length) return;
+    onSave({ ...m, name: m.name.trim(), avoid: avoidText.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean) });
+  };
+  const input = 'w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 focus:border-blue-500 outline-none';
+  return (
+    <div className="fixed inset-0 z-50 bg-gray-900/60 flex items-end sm:items-center justify-center" onClick={onClose}>
+      <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[92vh] overflow-y-auto space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-black">{med.name ? '編輯藥品' : '新增藥品'}</h3>
+          <button onClick={onClose} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon /></button>
+        </div>
+        <label className="block"><span className="font-bold text-gray-700">藥名 *</span><input className={input} value={m.name} onChange={(e) => set('name', e.target.value)} placeholder="例：脈優錠" /></label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block"><span className="font-bold text-gray-700">每次劑量</span><input className={input} value={m.dose} onChange={(e) => set('dose', e.target.value)} /></label>
+          <label className="block"><span className="font-bold text-gray-700">服用方式</span>
+            <select className={input} value={m.meal} onChange={(e) => set('meal', e.target.value)}>{MEAL_OPTIONS.map((o) => <option key={o}>{o}</option>)}</select>
+          </label>
+        </div>
+        <div>
+          <span className="font-bold text-gray-700">服用時段 *</span>
+          <div className="grid grid-cols-3 gap-2 mt-1">
+            {SLOTS.map((s) => (
+              <button key={s.key} onClick={() => toggleSlot(s.key)} className={`py-2.5 rounded-xl font-bold border-2 ${m.slots.includes(s.key) ? `${s.solid} text-white border-transparent` : 'bg-white text-gray-500 border-gray-200'}`}>{s.label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="flex items-center justify-between bg-blue-50 rounded-xl p-3">
+          <span className="font-bold text-blue-800 flex items-center gap-2"><WaterIcon className="w-5 h-5" />提醒配水吃</span>
+          <ToggleSwitch checked={m.withWater} onChange={() => set('withWater', !m.withWater)} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block"><span className="font-bold text-gray-700">目前剩幾顆（選填）</span><input type="number" min="0" step="0.5" className={input} value={hasStock(m) ? m.stock : ''} onChange={(e) => set('stock', e.target.value === '' ? '' : Number(e.target.value))} placeholder="記了才會提醒補藥" /></label>
+          <label className="block"><span className="font-bold text-gray-700">下次領藥日（慢箋）</span><input type="date" className={input} value={m.nextPickup || ''} onChange={(e) => set('nextPickup', e.target.value)} /></label>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block"><span className="font-bold text-gray-700">開始日期（選填）</span><input type="date" className={input} value={m.startDate || ''} onChange={(e) => set('startDate', e.target.value)} /></label>
+          <label className="block"><span className="font-bold text-gray-700">最後一天（選填）</span><input type="date" className={input} value={m.endDate || ''} onChange={(e) => set('endDate', e.target.value)} /></label>
+        </div>
+        <label className="block"><span className="font-bold text-gray-700">不可併用（用頓號分隔）</span><input className={input} value={avoidText} onChange={(e) => setAvoidText(e.target.value)} placeholder="例：葡萄柚、酒、牛奶" /></label>
+        <label className="block"><span className="font-bold text-gray-700">其他注意事項</span><textarea className={input} rows={2} value={m.notes} onChange={(e) => set('notes', e.target.value)} placeholder="例：起身動作放慢" /></label>
+        <details className="bg-gray-50 rounded-xl p-3">
+          <summary className="font-bold text-gray-600 cursor-pointer">食藥署資料（選填）</summary>
+          <div className="space-y-2 mt-2">
+            <input className={input} value={m.licenseNo} onChange={(e) => set('licenseNo', e.target.value)} placeholder="許可證字號" />
+            <input className={input} value={m.ingredient} onChange={(e) => set('ingredient', e.target.value)} placeholder="主成分" />
+            <input className={input} value={m.insertUrl} onChange={(e) => set('insertUrl', e.target.value)} placeholder="仿單連結" />
+          </div>
+        </details>
+        <p className="text-xs text-gray-400">注意事項請依醫師、藥師指示或仿單內容填寫。</p>
+        <button onClick={save} disabled={!m.name.trim() || !m.slots.length} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black text-lg py-3.5 rounded-2xl">儲存</button>
+      </div>
+    </div>
+  );
+};
+
+// 家屬「補藥」：記錄這次補了幾顆、下次領藥日
+const RefillDialog = ({ med, onSave, onClose }) => {
+  const perDay = medPerDay(med);
+  const [add, setAdd] = useState(perDay ? String(Math.round(perDay * 28 * 100) / 100) : '');
+  const [setTo, setSetTo] = useState('');
+  const [pickup, setPickup] = useState(med.nextPickup ? shiftDay(med.nextPickup, 28) : '');
+  const cur = hasStock(med) ? Number(med.stock) : 0;
+  const next = setTo !== '' ? Number(setTo) : cur + (Number(add) || 0);
+  const input = 'w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 focus:border-blue-500 outline-none';
+  return (
+    <div className="fixed inset-0 z-50 bg-gray-900/60 flex items-end sm:items-center justify-center" onClick={onClose}>
+      <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-black">補藥：{med.name}</h3>
+          <button onClick={onClose} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon /></button>
+        </div>
+        <div className="text-sm text-gray-600">目前記錄剩 <b>{hasStock(med) ? fmtQty(cur) : '—'}</b> 顆{perDay ? `（每天吃 ${fmtQty(perDay)} 顆）` : ''}</div>
+        <label className="block"><span className="font-bold text-gray-700">這次補了幾顆</span>
+          <input className={input} type="number" min="0" step="0.5" value={add} onChange={(e) => { setAdd(e.target.value); setSetTo(''); }} aria-label="這次補了幾顆" />
+        </label>
+        <label className="block"><span className="font-bold text-gray-700">或直接點數：現在實際剩幾顆（選填）</span>
+          <input className={input} type="number" min="0" step="0.5" value={setTo} onChange={(e) => setSetTo(e.target.value)} placeholder="不填就用上面的加總" aria-label="實際剩幾顆" />
+        </label>
+        <label className="block"><span className="font-bold text-gray-700">下次領藥日（慢箋，選填）</span>
+          <input className={input} type="date" value={pickup} onChange={(e) => setPickup(e.target.value)} aria-label="下次領藥日" />
+        </label>
+        <div className="bg-blue-50 rounded-xl p-3 text-blue-800 font-bold">補完後剩 {fmtQty(next)} 顆{perDay ? `，約 ${Math.floor(next / perDay)} 天份` : ''}</div>
+        <button onClick={() => onSave({ stock: Math.max(0, next), nextPickup: pickup || med.nextPickup || '' }, cur, next)} className="w-full bg-blue-600 text-white font-black text-lg py-3.5 rounded-2xl">儲存</button>
+      </div>
+    </div>
+  );
+};
+
+// 家屬看到的「需要補藥」清單
+const RefillPanel = ({ items, onRefillMed, onPillboxDone, compact = false }) => {
+  if (!items.length) return null;
+  return (
+    <div className="rounded-[1.5rem] p-5 bg-yellow-100 border-2 border-yellow-300">
+      <h2 className="text-lg font-black text-yellow-900 flex items-center gap-2"><PillIcon className="w-6 h-6" />需要補藥（{items.length}）</h2>
+      <ul className="mt-2 space-y-2">
+        {items.map((r) => (
+          <li key={r.key} className="flex items-center justify-between gap-3 bg-white rounded-xl p-3">
+            <span className="font-bold text-gray-800 text-sm">{r.text}</span>
+            {r.type === 'pillbox'
+              ? <button onClick={onPillboxDone} className="shrink-0 px-3 py-1.5 rounded-lg bg-yellow-400 text-yellow-900 font-black text-sm">我補好藥盒了</button>
+              : <button onClick={() => onRefillMed(r.medId)} className="shrink-0 px-3 py-1.5 rounded-lg bg-yellow-400 text-yellow-900 font-black text-sm">{r.type === 'pickup' ? '已領藥' : '補藥'}</button>}
+          </li>
+        ))}
+      </ul>
+      {!compact && <p className="text-xs text-yellow-800 mt-2">長輩的藥盒補藥燈會閃，補好後就會熄滅。</p>}
+    </div>
+  );
+};
+
+const EVENT_TEXT = {
+  taken: (e) => `${slotOf(e.slot)?.label}的藥已服用${e.source === 'arduino' ? '（實體按鈕）' : e.source === 'pillbox' ? '（藥盒感測）' : ''}`,
+  late: (e) => `${slotOf(e.slot)?.label}的藥時間已到，尚未服用`,
+  missed: (e) => `${slotOf(e.slot)?.label}的藥漏服`,
+  call: (e) => `已送出提醒：「${e.message}」`,
+  call_ack: (e) => `長輩已確認提醒：「${e.message}」`,
+  refill: (e) => `需要補藥：${e.message}`,
+  refill_done: (e) => `已補藥：${e.message}`,
+};
+const EVENT_STYLE = { taken: 'bg-green-500', late: 'bg-orange-400', missed: 'bg-red-500', call: 'bg-blue-500', call_ack: 'bg-emerald-500', refill: 'bg-yellow-400', refill_done: 'bg-green-500' };
+
+const FamilyApp = ({ data, update, onExit, serverMode }) => {
+  const [tab, setTab] = useState('home');
+  const [editing, setEditing] = useState(null);
+  const [rxOpen, setRxOpen] = useState(false);
+  const [refilling, setRefilling] = useState(null);
+  const [callText, setCallText] = useState(CALL_PRESETS[0]);
+  const [callSlot, setCallSlot] = useState('');
+  const [toast, setToast] = useState('');
+  const [elderBeat, setElderBeat] = useState(() => (lastPresence ? { at: lastPresence.elderAt, hw: lastPresence.hw } : null));
+  const seenEvents = useRef(new Set((data.events || []).map((e) => e.id)));
+  const [, force] = useState(0);
+  const [info, setInfo] = useState(null);
+  const push = usePush('family', serverMode);
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500); };
+
+  useEffect(() => {
+    if (!serverMode) { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {} }
+    const onPresence = (e) => setElderBeat({ at: e.detail.elderAt, hw: e.detail.hw });
+    bus?.addEventListener('presence', onPresence);
+    try { channel?.postMessage({ type: 'ping' }); } catch (e) {}
+    const t = setInterval(() => force((x) => x + 1), 15000);
+    return () => { bus?.removeEventListener('presence', onPresence); clearInterval(t); };
+  }, [serverMode]);
+
+  useEffect(() => {
+    if (!serverMode || tab !== 'settings') return;
+    api('/api/info').then((r) => r.json()).then(setInfo).catch(() => {});
+  }, [serverMode, tab, push.status]);
+
+  // 新的漏服／延遲事件 → 家屬端 App 通知＋聲音
+  useEffect(() => {
+    (data.events || []).forEach((e) => {
+      if (seenEvents.current.has(e.id)) return;
+      seenEvents.current.add(e.id);
+      if (e.type === 'missed' || e.type === 'late' || e.type === 'call_ack' || e.type === 'refill') {
+        const msg = `${data.settings.elderName}：${EVENT_TEXT[e.type](e)}`;
+        showToast(msg);
+        if (!serverMode) pushNotification('用藥通知', msg);
+        if (e.type !== 'call_ack') triggerAudio(msg, 2);
+      }
+    });
+  }, [data.events]); // eslint-disable-line
+
+  const online = elderBeat && Date.now() - elderBeat.at < 45000;
+  const today = dateKey();
+  const refillItems = computeRefill(data, today);
+  const pb = data.settings.pillbox || {};
+  const pillboxDone = () => {
+    update((d) => ({
+      ...d,
+      settings: { ...d.settings, pillbox: { ...(d.settings.pillbox || {}), enabled: true, lastRefill: dateKey() } },
+      events: addEvent(d.events, { type: 'refill_done', message: '藥盒已補充' }),
+    }));
+    showToast('已記錄藥盒補充日期');
+  };
+  const saveRefill = (med, patch, before, after) => {
+    update((d) => ({
+      ...d,
+      meds: d.meds.map((x) => (x.id === med.id ? { ...x, ...patch } : x)),
+      events: addEvent(d.events, { type: 'refill_done', message: `${med.name} ${fmtQty(before)} → ${fmtQty(after)} 顆` }),
+    }));
+    setRefilling(null);
+    showToast(`已補藥：${med.name}`);
+  };
+
+  const sendCall = () => {
+    const message = callText.trim();
+    if (!message) return;
+    const call = { id: uid(), message, slot: callSlot || null, at: new Date().toISOString(), from: '家人', ack: false };
+    update((d) => ({ ...d, calls: [call, ...(d.calls || [])].slice(0, 50), events: addEvent(d.events, { type: 'call', message }) }));
+    showToast(online ? '已送出，長輩的手機會響鈴' : '已送出（長輩端目前不在線上，開啟後會立即顯示）');
+  };
+
+  const saveMed = (m) => {
+    update((d) => ({ ...d, meds: d.meds.some((x) => x.id === m.id) ? d.meds.map((x) => (x.id === m.id ? m : x)) : [...d.meds, m] }));
+    setEditing(null);
+    showToast('已儲存');
+  };
+  const delMed = (id) => update((d) => ({ ...d, meds: d.meds.filter((x) => x.id !== id) }));
+  const setSetting = (k, v) => update((d) => ({ ...d, settings: { ...d.settings, [k]: v } }));
+  const setSlotTime = (k, v) => update((d) => ({ ...d, settings: { ...d.settings, slots: { ...d.settings.slots, [k]: v } } }));
+
+  // 最近 7 天
+  const days = useMemo(() => {
+    const out = [];
+    for (let i = 0; i < 7; i++) { const d = new Date(); d.setDate(d.getDate() - i); out.push(d); }
+    return out;
+  }, [today]); // eslint-disable-line
+  const stats = useMemo(() => {
+    let taken = 0; let total = 0;
+    days.forEach((d) => SLOTS.forEach((s) => {
+      const st = slotStatus(data, s.key, dateKey(d));
+      if (['taken', 'missed', 'untracked'].includes(st)) { total++; if (st === 'taken') taken++; }
+    }));
+    return { taken, total, rate: total ? Math.round((taken / total) * 100) : 0 };
+  }, [data, days]);
+
+  const exportCSV = () => {
+    const rows = [['日期', '時段', '預定時間', '狀態', '服藥時間', '來源', '藥品']];
+    Object.keys(data.logs || {}).sort().forEach((k) => SLOTS.forEach((s) => {
+      const r = data.logs[k][s.key];
+      if (!r) return;
+      rows.push([k, s.label, data.settings.slots[s.key], r.status === 'taken' ? '已服用' : '漏服', r.status === 'taken' ? fmtTime(r.at) : '', r.source || '', medsForSlot(data.meds, s.key, k).map((m) => m.name).join('/')]);
+    }));
+    const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = `用藥紀錄_${today}.csv`;
+    a.click();
+  };
+
+  const resetToday = () => update((d) => { const logs = { ...d.logs }; delete logs[today]; return { ...d, logs }; });
+  const clearDemo = () => update((d) => ({ ...d, logs: {}, events: [], calls: [], demo: false }));
+
+  const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
+  const lastCall = (data.calls || [])[0];
+
+  const TABS = [
+    ['home', '總覽', HomeIcon], ['records', '紀錄', ChartIcon], ['meds', '藥品', PillIcon], ['search', '查詢', SearchIcon], ['settings', '設定', SettingsIcon],
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-100 pb-28">
+      <Toast msg={toast} />
+      {editing && <MedEditor med={editing} onSave={saveMed} onClose={() => setEditing(null)} />}
+      {refilling && <RefillDialog med={refilling} onClose={() => setRefilling(null)} onSave={(patch, before, after) => saveRefill(refilling, patch, before, after)} />}
+      {rxOpen && (
+        <RxImport
+          serverMode={serverMode}
+          existingMeds={data.meds}
+          onClose={() => setRxOpen(false)}
+          onImport={(meds) => {
+            update((d) => ({ ...d, meds: [...d.meds, ...meds] }));
+            setRxOpen(false);
+            setTab('meds');
+            showToast(`已匯入 ${meds.length} 種藥，會依時段提醒長輩`);
+          }}
+        />
+      )}
+      <header className="bg-slate-900 text-white px-5 pt-6 pb-5">
+        <div className="max-w-3xl mx-auto flex justify-between items-center">
+          <div>
+            <div className="text-sm text-slate-400 font-bold">家屬後台</div>
+            <div className="text-2xl font-black">{data.settings.elderName}的用藥</div>
+            <div className="flex items-center gap-3 text-sm mt-1 text-slate-300">
+              <span className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${online ? 'bg-green-400' : 'bg-slate-500'}`} />長輩端{online ? '在線' : '離線'}</span>
+              <span className="px-2 py-0.5 rounded-md bg-white/10 text-xs">{serverMode ? '雲端同步・加密' : '單機展示'}</span>
+              {online && elderBeat.hw !== 'off' && <span className="flex items-center gap-1.5"><BoltIcon className="w-4 h-4" />藥盒{HW_LABEL[elderBeat.hw]}</span>}
+            </div>
+          </div>
+          <button onClick={onExit} className="bg-white/10 px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-2"><UserIcon className="w-5 h-5" />切到長輩版</button>
+        </div>
+      </header>
+
+      <main className="max-w-3xl mx-auto px-4 mt-4 space-y-4">
+        {tab === 'home' && (
+          <>
+            {serverMode && push.status !== 'on' && <PushCard push={push} role="family" />}
+            <RefillPanel items={refillItems} onRefillMed={(id) => setRefilling(data.meds.find((m) => m.id === id))} onPillboxDone={pillboxDone} compact />
+            <div className="grid grid-cols-3 gap-3">
+              {SLOTS.map((s) => {
+                const st = slotStatus(data, s.key);
+                const rec = data.logs?.[today]?.[s.key];
+                return (
+                  <div key={s.key} className={`rounded-2xl p-4 border-2 ${s.card}`}>
+                    <div className={`font-black ${s.text}`}>{s.label}</div>
+                    <div className="text-sm text-gray-500 font-bold">{data.settings.slots[s.key]}</div>
+                    <div className="mt-2"><StatusBadge status={st} /></div>
+                    {rec?.status === 'taken' && <div className="text-xs text-gray-500 mt-1">{fmtTime(rec.at)}</div>}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className={card}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BellIcon className="w-6 h-6 text-blue-600" />手動提醒長輩</h2>
+              <p className="text-sm text-gray-500 mb-3">送出後長輩端會全螢幕顯示、響鈴並朗讀，接上藥盒時蜂鳴器也會響。</p>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {CALL_PRESETS.map((p) => (
+                  <button key={p} onClick={() => setCallText(p)} className={`px-3 py-1.5 rounded-full text-sm font-bold ${callText === p ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>{p}</button>
+                ))}
+              </div>
+              <textarea value={callText} onChange={(e) => setCallText(e.target.value)} rows={2} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 focus:border-blue-500 outline-none" />
+              <div className="flex flex-wrap gap-2 items-center mt-3">
+                <span className="text-sm font-bold text-gray-600">附上哪一餐的藥：</span>
+                {[['', '不附'], ...SLOTS.map((s) => [s.key, s.label])].map(([k, l]) => (
+                  <button key={k || 'none'} onClick={() => setCallSlot(k)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${callSlot === k ? 'bg-slate-800 text-white' : 'bg-gray-100 text-gray-600'}`}>{l}</button>
+                ))}
+              </div>
+              <button onClick={sendCall} className="mt-4 w-full bg-blue-600 text-white font-black text-lg py-3.5 rounded-2xl flex items-center justify-center gap-2 active:scale-[0.98]"><SendIcon className="w-6 h-6 rotate-90" />送出提醒</button>
+              {lastCall && (
+                <div className="mt-3 text-sm text-gray-500">
+                  上一則：「{lastCall.message}」{fmtDateTime(lastCall.at)}
+                  {lastCall.ack ? <span className="text-green-600 font-bold">長輩已於 {fmtTime(lastCall.ackAt)} 確認</span> : <span className="text-orange-500 font-bold">尚未確認</span>}
+                </div>
+              )}
+            </div>
+
+            <div className={card}>
+              <h2 className="text-lg font-black text-gray-800 mb-3">最新通知</h2>
+              {(data.events || []).length === 0 && <div className="text-gray-400 text-sm">目前沒有通知</div>}
+              <ul className="space-y-2">
+                {(data.events || []).slice(0, 8).map((e) => (
+                  <li key={e.id} className="flex items-center gap-3 text-sm">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${EVENT_STYLE[e.type] || 'bg-gray-400'}`} />
+                    <span className="text-gray-400 w-24 shrink-0">{fmtDateTime(e.at)}</span>
+                    <span className={`font-bold ${e.type === 'missed' ? 'text-red-600' : 'text-gray-700'}`}>{EVENT_TEXT[e.type]?.(e) || e.type}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </>
+        )}
+
+        {tab === 'records' && (
+          <>
+            <div className="grid grid-cols-3 gap-3">
+              <div className={card}><div className="text-sm text-gray-500 font-bold">7 天服藥率</div><div className={`text-3xl font-black ${stats.rate >= 80 ? 'text-green-600' : 'text-orange-500'}`}>{stats.rate}%</div></div>
+              <div className={card}><div className="text-sm text-gray-500 font-bold">已服用</div><div className="text-3xl font-black text-gray-800">{stats.taken}</div></div>
+              <div className={card}><div className="text-sm text-gray-500 font-bold">漏服／未紀錄</div><div className="text-3xl font-black text-red-500">{stats.total - stats.taken}</div></div>
+            </div>
+            <div className={card}>
+              <div className="flex justify-between items-center mb-3">
+                <h2 className="text-lg font-black text-gray-800">最近 7 天用藥紀錄</h2>
+                <button onClick={exportCSV} className="text-sm font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-lg">匯出 CSV</button>
+              </div>
+              {data.demo && <p className="text-xs text-amber-600 mb-2">目前顯示的是範例紀錄，可到「設定」清除。</p>}
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead><tr className="text-gray-500"><th className="text-left py-2 font-bold">日期</th>{SLOTS.map((s) => <th key={s.key} className="py-2 font-bold">{s.label}</th>)}</tr></thead>
+                  <tbody>
+                    {days.map((d) => {
+                      const k = dateKey(d);
+                      return (
+                        <tr key={k} className="border-t border-gray-100">
+                          <td className="py-2.5 font-bold text-gray-700 whitespace-nowrap">{d.getMonth() + 1}/{d.getDate()}（{WEEKDAY[d.getDay()]}）</td>
+                          {SLOTS.map((s) => {
+                            const r = data.logs?.[k]?.[s.key];
+                            const st = slotStatus(data, s.key, k);
+                            return (
+                              <td key={s.key} className="py-2.5 text-center">
+                                <StatusBadge status={st} />
+                                {r?.status === 'taken' && <div className="text-xs text-gray-400 mt-0.5">{fmtTime(r.at)}{r.source === 'arduino' ? '・按鈕' : r.source === 'pillbox' ? '・藥盒' : ''}</div>}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className={card}>
+              <h2 className="text-lg font-black text-gray-800 mb-3">完整事件紀錄</h2>
+              <ul className="space-y-2 max-h-80 overflow-y-auto">
+                {(data.events || []).map((e) => (
+                  <li key={e.id} className="flex items-center gap-3 text-sm">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${EVENT_STYLE[e.type] || 'bg-gray-400'}`} />
+                    <span className="text-gray-400 w-24 shrink-0">{fmtDateTime(e.at)}</span>
+                    <span className="text-gray-700">{EVENT_TEXT[e.type]?.(e) || e.type}</span>
+                  </li>
+                ))}
+                {(data.events || []).length === 0 && <li className="text-gray-400 text-sm">尚無事件</li>}
+              </ul>
+            </div>
+          </>
+        )}
+
+        {tab === 'meds' && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <button onClick={() => setRxOpen(true)} className="bg-blue-600 text-white font-black text-lg py-3.5 rounded-2xl flex items-center justify-center gap-2"><CameraIcon />拍處方箋匯入</button>
+              <button onClick={() => setEditing(emptyMed())} className="bg-blue-50 text-blue-700 font-black text-lg py-3.5 rounded-2xl flex items-center justify-center gap-2"><PlusIcon />手動新增</button>
+            </div>
+            <RefillPanel items={refillItems} onRefillMed={(id) => setRefilling(data.meds.find((m) => m.id === id))} onPillboxDone={pillboxDone} />
+            {pb.enabled && (
+              <div className={`${card} flex items-center justify-between gap-3`}>
+                <div className="text-sm">
+                  <div className="font-black text-gray-800 text-base">實體藥盒</div>
+                  <div className="text-gray-600">{pb.lastRefill ? `上次補充 ${mdText(pb.lastRefill)}，可裝 ${pb.days} 天，${mdText(shiftDay(pb.lastRefill, Number(pb.days || 7)))} 前要再補` : '還沒記錄補充日期'}</div>
+                </div>
+                <button onClick={pillboxDone} className="shrink-0 px-3 py-2 rounded-xl bg-blue-50 text-blue-700 font-bold text-sm">我補好藥盒了</button>
+              </div>
+            )}
+            {data.meds.map((m) => (
+              <div key={m.id} className={`${card} ${medActive(m) ? '' : 'opacity-60'}`}>
+                <div className="flex justify-between items-start gap-3">
+                  <div className="min-w-0">
+                    <div className="text-lg font-black text-gray-900">{m.name} <span className="text-gray-500 font-bold text-base">{m.dose}</span></div>
+                    {(m.startDate || m.endDate) && (
+                      <div className={`text-xs font-bold mt-0.5 ${medActive(m) ? 'text-blue-600' : 'text-gray-500'}`}>
+                        {m.endDate && dateKey() > m.endDate ? '已吃完，停止提醒' : m.startDate && dateKey() < m.startDate ? `${m.startDate.slice(5).replace('-', '/')} 開始` : m.endDate ? `吃到 ${m.endDate.slice(5).replace('-', '/')}` : ''}
+                      </div>
+                    )}
+                    <div className="flex gap-1.5 mt-1">{m.slots.map((s) => <span key={s} className={`text-xs font-bold text-white px-2 py-0.5 rounded ${slotOf(s).solid}`}>{slotOf(s).label}</span>)}</div>
+                    <MedTags med={m} />
+                    {m.notes && <div className="text-sm text-gray-600 mt-2">{m.notes}</div>}
+                    {m.licenseNo && <div className="text-xs text-gray-400 mt-1">{m.licenseNo}</div>}
+                    <div className="flex flex-wrap items-center gap-2 mt-2 text-sm">
+                      {hasStock(m)
+                        ? <span className={`font-bold ${refillItems.some((r) => r.medId === m.id && r.type === 'stock') ? 'text-red-600' : 'text-gray-700'}`}>剩 {fmtQty(m.stock)} 顆{medPerDay(m) ? `（約 ${stockDaysLeft(m)} 天份）` : ''}</span>
+                        : <span className="text-gray-400">未記錄數量</span>}
+                      {m.nextPickup && <span className="text-gray-600">下次領藥 {mdText(m.nextPickup)}</span>}
+                      <button onClick={() => setRefilling(m)} className="px-2.5 py-1 rounded-lg bg-yellow-100 text-yellow-900 font-bold">補藥</button>
+                    </div>
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button onClick={() => setEditing(m)} className="p-2 rounded-xl bg-gray-100 text-gray-600" aria-label="編輯"><EditIcon className="w-5 h-5" /></button>
+                    <button onClick={() => delMed(m.id)} className="p-2 rounded-xl bg-red-50 text-red-600" aria-label="刪除"><TrashIcon className="w-5 h-5" /></button>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {SLOTS.map((s) => {
+              const c = findConflicts(medsForSlot(data.meds, s.key));
+              return c.length ? <div key={s.key} className="bg-yellow-100 text-yellow-900 rounded-2xl p-4 text-sm font-bold flex gap-2"><WarningIcon className="w-5 h-5 shrink-0" />{s.label}：{c.join('；')}</div> : null;
+            })}
+          </>
+        )}
+
+        {tab === 'search' && <FDAQuerySystem />}
+
+        {tab === 'settings' && (
+          <>
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><PillIcon className="w-5 h-5" />補藥提醒</h2>
+              <label className="block"><span className="font-bold text-gray-700 text-sm">藥剩下幾天份就提醒</span>
+                <input type="number" min="1" value={data.settings.refillAlertDays ?? 3} onChange={(e) => setSetting('refillAlertDays', Math.max(1, Number(e.target.value) || 1))} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" aria-label="剩幾天份提醒" />
+              </label>
+              <p className="text-xs text-gray-500">在「藥品」頁每種藥按「補藥」輸入剩幾顆，長輩每吃一次會自動扣掉；慢箋可以填下次領藥日。</p>
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-gray-700">提醒補實體藥盒</span>
+                <ToggleSwitch checked={!!pb.enabled} onChange={() => setSetting('pillbox', { ...pb, enabled: !pb.enabled })} />
+              </div>
+              {pb.enabled && (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block"><span className="font-bold text-gray-700 text-sm">藥盒可裝幾天</span>
+                    <input type="number" min="1" value={pb.days ?? 7} onChange={(e) => setSetting('pillbox', { ...pb, days: Math.max(1, Number(e.target.value) || 1) })} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" aria-label="藥盒可裝幾天" />
+                  </label>
+                  <label className="block"><span className="font-bold text-gray-700 text-sm">提前幾天提醒</span>
+                    <input type="number" min="0" value={pb.alertBefore ?? 1} onChange={(e) => setSetting('pillbox', { ...pb, alertBefore: Math.max(0, Number(e.target.value) || 0) })} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" aria-label="提前幾天提醒" />
+                  </label>
+                </div>
+              )}
+              <p className="text-xs text-gray-500">需要補藥時：家屬收到 App 通知，長輩的 Arduino 藥盒補藥燈（D11）會閃。補好藥盒後，按「我補好藥盒了」或長按藥盒按鈕 2 秒。</p>
+            </div>
+
+            <div className={`${card} space-y-4`}>
+              <h2 className="text-lg font-black text-gray-800">提醒時間</h2>
+              <div className="grid grid-cols-3 gap-3">
+                {SLOTS.map((s) => (
+                  <label key={s.key} className="block"><span className={`font-bold ${s.text}`}>{s.label}</span>
+                    <input type="time" value={data.settings.slots[s.key]} onChange={(e) => setSlotTime(s.key, e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" />
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <label className="block"><span className="font-bold text-gray-700 text-sm">未服用每隔（分）再提醒</span><input type="number" min="1" value={data.settings.repeatMin} onChange={(e) => setSetting('repeatMin', Math.max(1, Number(e.target.value)))} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
+                <label className="block"><span className="font-bold text-gray-700 text-sm">超過（分）判定漏服</span><input type="number" min="2" value={data.settings.graceMin} onChange={(e) => setSetting('graceMin', Math.max(2, Number(e.target.value)))} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
+                <label className="block"><span className="font-bold text-gray-700 text-sm">「等一下」延後（分）</span><input type="number" min="1" value={data.settings.snoozeMin} onChange={(e) => setSetting('snoozeMin', Math.max(1, Number(e.target.value)))} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
+              </div>
+            </div>
+
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BellIcon className="w-5 h-5" />手機通知</h2>
+              {!serverMode ? (
+                <p className="text-sm text-gray-600">目前是「單機展示模式」，只有 App 開著才會提醒。要讓長輩沒開 App 也收到通知欄提醒，請用 server 資料夾啟動伺服器，再用它印出的連結開啟（見 README）。</p>
+              ) : (
+                <>
+                  <PushCard push={push} role="family" />
+                  {info && (
+                    <div className="text-sm text-gray-600 space-y-1">
+                      <div>已開啟通知的手機：長輩 <b>{info.push.elder}</b> 支、家屬 <b>{info.push.family}</b> 支</div>
+                      <button
+                        onClick={async () => {
+                          const r = await api('/api/push/test', { method: 'POST', body: JSON.stringify({ role: 'elder' }) }).then((x) => x.json()).catch(() => ({ sent: 0 }));
+                          showToast(r.sent ? `已傳到 ${r.sent} 支長輩手機` : '長輩手機還沒開啟通知');
+                        }}
+                        className="mt-2 px-4 py-2 rounded-xl bg-blue-50 text-blue-700 font-bold"
+                      >傳測試通知到長輩手機</button>
+                      {info.line.enabled && (
+                        <div className="bg-green-50 rounded-xl p-3 mt-2 space-y-1">
+                          <div className="font-bold text-green-800">LINE 官方帳號已連線</div>
+                          <div>已綁定：長輩 <b>{info.line.elder}</b> 人、家屬 <b>{info.line.family}</b> 人</div>
+                          <div>綁定方式：加官方帳號好友後傳送</div>
+                          <div className="font-mono bg-white rounded-lg px-3 py-2">綁定長輩 {info.bindCode}<br />綁定家屬 {info.bindCode}</div>
+                          <div className="text-xs text-gray-500">長輩在 LINE 回覆「我吃了」會直接記錄；回覆「今天」可查今天狀況。</div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BoltIcon className="w-5 h-5" />Arduino 藥盒（經由 Processing）</h2>
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-gray-700">長輩端連線藥盒</span>
+                <ToggleSwitch checked={data.settings.hwEnabled} onChange={() => setSetting('hwEnabled', !data.settings.hwEnabled)} />
+              </div>
+              <label className="block"><span className="font-bold text-gray-700 text-sm">Processing WebSocket 位址</span>
+                <input value={data.settings.hwUrl} onChange={(e) => setSetting('hwUrl', e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1 font-mono text-sm" />
+              </label>
+              <p className="text-xs text-gray-500">先執行 Processing 的 MedCareBridge，再打開此開關。藥盒由<b>接著 Arduino 的那台電腦</b>控制：在那台電腦用 <span className="font-mono">http://localhost:3000/?key=…#elder</span> 打開長輩版（右上角會顯示藥盒連線狀態）；長輩的手機照常收通知，不會去連藥盒。</p>
+            </div>
+
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800">基本資料</h2>
+              <label className="block"><span className="font-bold text-gray-700 text-sm">長輩稱呼</span><input value={data.settings.elderName} onChange={(e) => setSetting('elderName', e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1" /></label>
+              <label className="block"><span className="font-bold text-gray-700 text-sm">家屬密碼（4–6 位數字）</span><input inputMode="numeric" value={data.settings.pin} onChange={(e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 6); if (v.length >= 4) setSetting('pin', v); }} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1 font-mono" /></label>
+            </div>
+
+            <div className={`${card} space-y-2`}>
+              <h2 className="text-lg font-black text-gray-800">展示／測試</h2>
+              <p className="text-sm text-gray-500">想馬上看到提醒：把某個時段時間改成現在時間，長輩端 10 秒內就會響。</p>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={() => { const d = new Date(); setSlotTime('noon', `${pad(d.getHours())}:${pad(d.getMinutes())}`); resetToday(); showToast('中午時段已設為現在，並清空今日紀錄'); }} className="px-4 py-2 rounded-xl bg-blue-50 text-blue-700 font-bold text-sm">把「中午」設為現在</button>
+                <button onClick={resetToday} className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm">重設今日紀錄</button>
+                <button onClick={clearDemo} className="px-4 py-2 rounded-xl bg-red-50 text-red-600 font-bold text-sm">清除所有紀錄與範例</button>
+              </div>
+            </div>
+          </>
+        )}
+      </main>
+
+      <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 px-2 py-2">
+        <div className="max-w-3xl mx-auto grid grid-cols-5 gap-1">
+          {TABS.map(([k, l, Icon]) => (
+            <button key={k} onClick={() => setTab(k)} className={`py-2 rounded-xl flex flex-col items-center text-xs font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
+              <Icon className="w-6 h-6" />{l}
+            </button>
+          ))}
+        </div>
+      </nav>
+    </div>
+  );
+};
+
+// =========================================================================
+//                                 入口
+// =========================================================================
+// 家庭密碼：用藥資料在手機上加密後才上傳，伺服器看不懂；每支手機第一次使用要輸入一次
+const PassGate = ({ mode, unlock }) => {
+  const first = mode === 'setpass';
+  const [pass, setPass] = useState('');
+  const [pass2, setPass2] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [reset, setReset] = useState(false);
+  const setting = first || reset;
+  const submit = async () => {
+    setError('');
+    if (setting) {
+      if (pass.length < 8) { setError('家庭密碼至少要 8 個字'); return; }
+      if (pass !== pass2) { setError('兩次輸入的密碼不一樣'); return; }
+    }
+    setBusy(true);
+    const ok = await unlock(pass, { reset }).catch(() => false);
+    setBusy(false);
+    if (!ok) setError('家庭密碼不正確，請再試一次');
+  };
+  return (
+    <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-8">
+      <LockIcon className="w-16 h-16 mb-4" />
+      <h1 className="text-3xl font-black mb-3 text-center">{setting ? '設定家庭密碼' : '輸入家庭密碼'}</h1>
+      <div className="bg-white text-gray-800 rounded-[1.5rem] p-5 max-w-md w-full space-y-3">
+        {setting ? (
+          <>
+            <p className="font-bold">藥名、劑量、紀錄會先用這組密碼在手機上加密，才傳到雲端；雲端只看得到「幾點提醒、吃了沒」。</p>
+            <ol className="text-sm space-y-1 text-gray-700">
+              <li>1. 至少 8 個字，例如一句家人才知道的話</li>
+              <li>2. <b>請抄下來收好</b>：每支長輩、家人的手機第一次打開都要輸入一次</li>
+              <li>3. 忘記密碼就沒辦法在新手機打開資料（舊手機上的資料還在）</li>
+            </ol>
+            {reset && <p className="text-sm bg-amber-50 text-amber-900 rounded-xl p-3 font-bold">重新設定會用「這支手機上的資料」覆蓋雲端，其他手機要輸入新的家庭密碼。</p>}
+          </>
+        ) : (
+          <p className="font-bold">這支手機第一次使用，請家人輸入家庭密碼（只需要一次）。</p>
+        )}
+        <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="家庭密碼" aria-label="家庭密碼" autoComplete={setting ? 'new-password' : 'current-password'} />
+        {setting && <input type="password" value={pass2} onChange={(e) => setPass2(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="再輸入一次" aria-label="再輸入一次家庭密碼" autoComplete="new-password" />}
+        {error && <div className="bg-red-50 text-red-700 rounded-xl p-3 text-sm font-bold">{error}</div>}
+        <button onClick={submit} disabled={busy || !pass} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl">{busy ? '處理中…' : setting ? '設定' : '開啟'}</button>
+        {!first && (
+          <button onClick={() => { setReset(!reset); setError(''); }} className="w-full text-sm text-gray-500 underline">{reset ? '我想起來了，回去輸入密碼' : '忘記家庭密碼？'}</button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// 伺服器需要存取碼，但這個畫面沒有帶到（常見：從 iPhone 主畫面圖示打開）
+const KeyGate = () => {
+  const [text, setText] = useState('');
+  const save = () => {
+    const t = text.trim();
+    let key = t;
+    try { const u = new URL(t); key = u.searchParams.get('key') || ''; } catch (e) {}
+    if (!key) return;
+    try { localStorage.setItem('medcare-key', key); } catch (e) {}
+    window.location.reload();
+  };
+  return (
+    <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-8">
+      <LockIcon className="w-16 h-16 mb-4" />
+      <h1 className="text-3xl font-black mb-3 text-center">需要連線碼</h1>
+      <div className="bg-white text-gray-800 rounded-[1.5rem] p-5 max-w-md w-full space-y-3">
+        <p className="font-bold">這支手機還沒拿到伺服器的存取碼，所以連不上。</p>
+        <ol className="text-sm space-y-1 text-gray-700">
+          <li>1. 用家人傳給你的<b>完整連結</b>（含 ?key=…）在這支手機打開一次</li>
+          <li>2. iPhone 要在<b>那個畫面</b>按「分享 → 加入主畫面」，舊的主畫面圖示請先刪掉</li>
+        </ol>
+        <p className="text-sm text-gray-600">或直接把完整連結貼在這裡：</p>
+        <input value={text} onChange={(e) => setText(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="https://…/?key=…" aria-label="連結或存取碼" />
+        <button onClick={save} disabled={!text.trim()} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl">連線</button>
+      </div>
+    </div>
+  );
+};
+
+export default function App() {
+  const [data, update, dataRef, syncMode, unlock] = useSharedData();
+  const serverMode = syncMode === 'server';
+  // 伺服器模式：補藥提醒由手機判斷（伺服器看不到庫存與領藥日），長輩端或家屬端開著都會檢查
+  const [refillTick, setRefillTick] = useState(0);
+  useEffect(() => {
+    if (!serverMode) return undefined;
+    const t = setInterval(() => setRefillTick((x) => x + 1), 60000);
+    return () => clearInterval(t);
+  }, [serverMode]);
+  useEffect(() => {
+    if (!serverMode) return;
+    const now = new Date();
+    const due = dueRefillNotices(data, now);
+    if (!due.length) return;
+    const today = dateKey(now);
+    update((d) => {
+      const fresh = due.filter((r) => (d.refillNotified || {})[r.key] !== today);
+      if (!fresh.length) return d;
+      return {
+        ...d,
+        refillNotified: { ...(d.refillNotified || {}), ...Object.fromEntries(fresh.map((r) => [r.key, today])) },
+        events: fresh.reduce((ev, r) => addEvent(ev, { type: 'refill', message: r.text, key: r.key }), d.events),
+      };
+    });
+  }, [serverMode, refillTick, data.meds, data.settings.pillbox]); // eslint-disable-line
+  // 網址 #elder / #family 決定角色；從主畫面圖示開啟（沒有 #）時用上次的角色
+  const initial = (() => {
+    if (typeof window === 'undefined') return 'elder';
+    if (window.location.hash === '#family') return 'family';
+    if (window.location.hash === '#elder') return 'elder';
+    try { return localStorage.getItem('medcare-role') === 'family' ? 'family' : 'elder'; } catch (e) { return 'elder'; }
+  })();
+  const [mode, setMode] = useState(initial);
+  const [authed, setAuthed] = useState(false);
+  useEffect(() => { if (serverMode) registerSW(); }, [serverMode]);   // 讓手機可「加入主畫面」
+  // 加入主畫面時，讓主畫面圖示也帶著存取碼和角色（iPhone 主畫面 App 和 Safari 的資料是分開的）
+  useEffect(() => {
+    if (!serverMode || !ACCESS_KEY) return;
+    try {
+      const link = document.querySelector('link[rel="manifest"]');
+      if (link) link.setAttribute('href', `manifest.webmanifest?key=${encodeURIComponent(ACCESS_KEY)}&role=${mode}`);
+    } catch (e) {}
+  }, [serverMode, mode]);
+  const [showAuth, setShowAuth] = useState(initial === 'family');
+
+  const go = (m) => {
+    setMode(m);
+    try { localStorage.setItem('medcare-role', m); } catch (e) {}
+    try { window.history.replaceState(null, '', m === 'family' ? '#family' : '#elder'); } catch (e) {}
+  };
+
+  if (syncMode === 'needkey') return <KeyGate />;
+  if (syncMode === 'needpass' || syncMode === 'setpass') return <PassGate mode={syncMode} unlock={unlock} />;
+  if (mode === 'family' && authed) {
+    return <FamilyApp data={data} update={update} serverMode={serverMode} onExit={() => { setAuthed(false); go('elder'); }} />;
+  }
+  return (
+    <>
+      {mode === 'elder' && <ElderApp data={data} update={update} dataRef={dataRef} serverMode={serverMode} onOpenFamily={() => setShowAuth(true)} />}
+      {mode === 'family' && !authed && <div className="min-h-screen bg-slate-900" />}
+      {showAuth && (
+        <AuthView
+          currentPassword={data.settings.pin}
+          onCancel={() => { setShowAuth(false); go('elder'); }}
+          onSuccess={() => { setShowAuth(false); setAuthed(true); go('family'); }}
+        />
+      )}
+    </>
+  );
+}

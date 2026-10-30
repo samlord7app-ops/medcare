@@ -1,0 +1,30 @@
+# Render Blueprint：New → Blueprint → 選這個 GitHub repo 就會照這裡建立
+# 免費方案＋Upstash 雲端備份：重開、重新部署都不會遺失資料
+services:
+  - type: web
+    name: medcare
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node boot.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TZ
+        value: Asia/Taipei
+      # 必填：Upstash Redis（免費）的 REST 網址和 Token，資料存這裡才不會因為 Render 重開而消失
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      # LINE 官方帳號（還沒申請可以先留空，之後到 Environment 補上）
+      - key: LINE_CHANNEL_SECRET
+        sync: false
+      - key: LINE_CHANNEL_ACCESS_TOKEN
+        sync: false
+      # 處方箋 AI 辨識（選配，留空就用手機本機辨識）
+      - key: GEMINI_API_KEY
+        sync: false

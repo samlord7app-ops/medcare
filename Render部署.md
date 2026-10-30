@@ -1,0 +1,145 @@
+# 免費上線：Render＋Upstash＋UptimeRobot＋cron-job.org（全程用瀏覽器，不用終端機）
+
+完成後會有一個固定的 https 網址，長輩和家人的手機都能用，App 沒打開也會收到提醒；有設定 LINE 的話也會傳 LINE。
+
+| 服務 | 用途 | 費用 |
+|---|---|---|
+| GitHub | 放程式碼 | 免費 |
+| Render | 跑伺服器（定時提醒、判定漏服、推播） | 免費方案 |
+| Upstash | 存資料（藥單、紀錄、通知訂閱、LINE 綁定） | 免費方案 |
+| UptimeRobot | 每 5 分鐘叫醒伺服器；伺服器掛掉時通知你 | 免費方案 |
+| cron-job.org | 每 10 分鐘再叫醒一次，當備援 | 免費 |
+| LINE 官方帳號 | LINE 提醒 | 輕用量方案免費（每月 200 則） |
+
+> **用藥資料不會被雲端看到**：藥名、劑量、庫存、備註、長輩稱呼、家屬密碼、家人提醒的內容，都會先在手機上用「家庭密碼」加密才上傳。Render 和 Upstash 只拿到看不懂的密文，看得懂的只有：早中晚幾點提醒、每一餐吃了沒、每種藥的療程起訖日（不含藥名）。手機跳通知時，藥名是手機自己從本機資料補上的；LINE 訊息只寫「早上吃藥時間到了」，不寫藥名。
+
+> **為什麼一定要 Upstash？** Render 免費版沒有硬碟，而且隨時可能重開。重開後伺服器上的檔案會全部清空，長輩手機上仍顯示「通知已開啟」，伺服器卻已經不知道要推給誰，提醒就這樣默默停了。資料改存在 Upstash，重開後會自動讀回來。
+
+---
+
+## 1. 建立 Upstash 資料庫（約 3 分鐘）
+
+1. 到 https://upstash.com → **Sign Up**（可用 Google 或 GitHub 帳號登入）。
+2. 選 **Redis** → **Create Database**。
+   - Name：`medcare`
+   - Primary Region：選 **Singapore**（和 Render 同一區，比較快）
+   - Plan：**Free**
+3. 建好後進入資料庫頁面，往下找 **REST API** 區塊，複製兩個值，先貼到記事本：
+   - `UPSTASH_REDIS_REST_URL`（`https://….upstash.io`）
+   - `UPSTASH_REDIS_REST_TOKEN`（一長串）
+
+## 2. 把專案放上 GitHub
+
+1. 到 https://github.com 登入 → 右上角 **＋** → **New repository**。
+   - Repository name：`medcare`，選 **Private** → **Create repository**。
+2. 點 **uploading an existing file**。
+3. 打開電腦上的 `medcare` 資料夾，**把裡面所有東西**（`server`、`arduino`、`processing`、`wokwi` 資料夾和其他檔案）一起拖進網頁。
+   - 不要拖 `server/data`、`node_modules`（如果有的話）。`data` 裡有存取碼。
+4. 按 **Commit changes**。完成後 repo 首頁要直接看到 `render.yaml` 和 `server` 資料夾。
+
+## 3. 在 Render 建立伺服器
+
+1. 到 https://render.com → 用 **GitHub** 登入，允許 Render 讀取 `medcare` repo。
+2. 右上角 **New** → **Blueprint** → 選 `medcare`。
+3. 會出現要填的值：
+   - `UPSTASH_REDIS_REST_URL`、`UPSTASH_REDIS_REST_TOKEN`：貼上第 1 步複製的值（**一定要填**）
+   - `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`：還沒有就**先留空**
+   - `GEMINI_API_KEY`：**建議留空**。設定後處方箋照片可以選擇上傳給 Google Gemini 辨識，照片就會離開手機（App 預設關閉這個選項）
+4. 按 **Apply**，等 3～5 分鐘，狀態變成 **Live**。
+5. 點進 medcare 服務 → 左邊 **Logs**，找到這幾行，複製下來：
+   - `長輩版：https://medcare-xxxx.onrender.com/?key=…#elder`
+   - `家屬版：https://medcare-xxxx.onrender.com/?key=…#family`
+   - `叫醒網址：https://medcare-xxxx.onrender.com/healthz`
+   - 還要看到 `資料保存：Upstash 雲端備份（重開不會遺失）`。如果出現 ⚠，代表 Upstash 的值沒填對。
+
+存取碼和推播金鑰是伺服器第一次啟動時自動產生的，會存進 Upstash，之後重開也不會變。**不用再執行 gen-env.js。**
+
+## 4. 設定叫醒服務：UptimeRobot＋cron-job.org（兩個都開）
+
+Render 免費版閒置 15 分鐘就會休眠，休眠時不會提醒。兩個服務一起叫醒，一個出問題另一個還頂得住。
+
+### 4-1. UptimeRobot（主力：每 5 分鐘叫醒，掛掉會通知你）
+
+1. 到 https://uptimerobot.com → **Register for FREE** 註冊並登入。
+2. 按 **New Monitor**（或 **+ Add New Monitor**）：
+   - Monitor Type：**HTTP(s)**
+   - Friendly Name：`用藥小幫手`
+   - URL：第 3 步的「叫醒網址」（結尾是 `/healthz`）
+   - Monitoring Interval：**5 minutes**
+3. 在 **Alert Contacts／Notifications** 勾選你的 Email。
+4. 按 **Create Monitor**。
+5. 建議在手機裝 **UptimeRobot** App，用同一個帳號登入並允許通知。伺服器掛掉時，手機會跳通知；恢復時也會通知。
+
+偶爾收到一次「Down」又馬上「Up」，通常是 Render 重開，等 1 分鐘就好。如果一直是 Down，請到 Render 的 Logs 查看原因。
+
+### 4-2. cron-job.org（備援：每 10 分鐘叫醒）
+
+1. 到 https://cron-job.org → **Sign up** 免費註冊並登入。
+2. **Create cronjob**：
+   - Title：`medcare`
+   - URL：同一個「叫醒網址」（結尾是 `/healthz`）
+   - Execution schedule：**Every 10 minutes**
+3. 在同一頁的 **Notifications** 打開 **Notify me when … the job fails** 和 **… the job is disabled**。
+4. 按 **Create**。之後在 cron-job.org 的紀錄裡，應該每 10 分鐘看到一次成功。
+
+> cron-job.org 連續失敗超過 25 次會自動停用這個工作。收到「job disabled」的信時，等伺服器恢復後，回 cron-job.org 把它重新打開（Enable）。
+
+兩個服務都只呼叫 `/healthz`，不會讀到任何用藥資料，也不會多用 Render 的免費時數。
+
+## 5. 串接 LINE
+
+1. https://manager.line.biz → 建立 LINE 官方帳號 → **設定 → Messaging API → 啟用 Messaging API**。
+2. https://developers.line.biz → Console → 點進這個 Channel：
+   - **Basic settings**：複製 **Channel secret**
+   - **Messaging API**：Channel access token 按 **Issue**，複製
+3. 回 Render → medcare → **Environment**，填入 `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` → **Save, rebuild, and deploy**。資料存在 Upstash，重新部署不會遺失。
+4. 回 LINE Developers → **Messaging API**：
+   - **Webhook URL**：`https://medcare-xxxx.onrender.com/api/line/webhook` → Update
+   - 打開 **Use webhook** → 按 **Verify**，要出現 **Success**（伺服器剛好在休眠時第一次可能失敗，等 1 分鐘再按一次）
+5. manager.line.biz → **設定 → 回應設定**：**關閉「自動回應訊息」**，Webhook 打開。
+6. 長輩和家人用 LINE 加官方帳號好友（manager.line.biz 首頁「增加好友」有 QR Code）。
+7. 綁定碼在家屬版 App「設定 → 手機通知」。在 LINE 傳：
+   - 長輩：`綁定長輩 123456`
+   - 家人：`綁定家屬 123456`
+
+之後長輩在 LINE 回「我吃了」就會記錄，回「今天」可以查今天的狀況。
+
+## 6. 裝到長輩手機上
+
+把「長輩版」連結用 LINE 私訊傳給長輩（不要傳到群組）。
+
+**第一次打開會要求「家庭密碼」：**
+- **最先打開的那支手機**（建議是家屬自己）會看到「設定家庭密碼」：至少 8 個字，**抄下來收好**。
+- 之後每支手機（長輩的、其他家人的）第一次打開都會看到「輸入家庭密碼」，輸入同一組就好，之後不用再輸入。
+- iPhone 加入主畫面後，從主畫面圖示打開時還要再輸入一次（iPhone 的主畫面 App 和 Safari 是分開存的）。
+- 忘記家庭密碼：按「忘記家庭密碼？」可以用**這支手機上的資料**重新設定，其他手機再輸入新密碼即可。
+
+**iPhone**（iOS 16.4 以上）：用 **Safari** 打開連結 → 下方「分享」→ **加入主畫面** → **從主畫面的新圖示打開** → 開始使用 → 開啟手機通知 → 允許。
+
+**Android**：用 **Chrome** 打開 → 右上角「⋮」→ **安裝應用程式**或**加到主畫面** → 從圖示打開 → 開始使用 → 開啟手機通知 → 允許。建議再到 設定 → 應用程式 → Chrome → 電池，選「不限制」。
+
+家人一樣做，開「家屬版」連結，輸入家屬密碼（預設 1234，**請到設定改掉**）。
+
+## 7. 測試
+
+家屬版 → **設定**：
+1. 「傳測試通知到長輩手機」→ 長輩手機跳通知。
+2. 「把『中午』設為現在」→ 1 分鐘內長輩手機和 LINE 都收到提醒。
+3. 「超過（分）判定漏服」改成 2，不要按我吃了 → 2 分鐘後家人手機和 LINE 收到漏服通知。
+4. **重開測試**：Render → medcare → 右上角 **Manual Deploy → Deploy latest commit**。重開後打開 App，藥單和紀錄都還在，再按一次「傳測試通知」，長輩手機仍然收得到。
+5. 測完把時間和分鐘數改回來。
+
+## 藥盒電腦（接 Arduino 的那台）
+
+用 Chrome 開一次 Logs 裡帶 `&hw=1` 的網址，之後這台電腦就會記得要連藥盒。
+
+---
+
+## 免費方案的限制
+
+- **偶爾會晚到**：Render 免費版「隨時可能重開」，重開要 30～60 秒；兩個叫醒服務都失敗的那段時間也不會提醒（UptimeRobot 會通知你）。伺服器醒來後會補判定，但「時間到」那一則可能晚幾分鐘。
+- **每月 750 小時**：一個服務整個月開著約 744 小時，剛好夠。**不要在同一個 Render 帳號再開第二個免費服務**，不然時數會不夠，月底會被暫停。
+- **Upstash 免費**：每月 50 萬次指令、250MB。這個 App 一天大約幾百次，用不完。
+- **LINE 免費**：每月 200 則主動推播。只有每餐第一次提醒、漏服、家人送出的提醒、補藥會用 LINE；重複催促只走手機通知。長輩回「我吃了」不算。
+
+真的很在意準時，之後再改成 Render Starter（約 US$7／月），Upstash 繼續用就好，不用搬資料。

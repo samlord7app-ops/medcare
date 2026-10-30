@@ -1,0 +1,236 @@
+/*
+ * MedCareBox.ino — 用藥小幫手 Arduino 藥盒
+ * 由 Processing（MedCareBridge）透過序列埠 9600 bps 傳入指令，一行一個：
+ *   REMIND,morning|noon|evening   時間到：該時段 LED 閃爍＋蜂鳴器
+ *   LATE,<slot>                   未服用再次提醒：閃得更快＋紅燈
+ *   MISSED,<slot>                 判定漏服：紅燈恆亮＋三聲長嗶
+ *   CALL                          家屬手動提醒：三顆燈輪流亮＋雙響
+ *   TAKEN,<slot>                  已服用：綠燈亮 3 秒
+ *   STOP                          全部停止
+ *   PING                          回 PONG（測試連線）
+ *   REFILL,1 / REFILL,0           需要補藥：補藥燈慢閃／熄滅（和上面的提醒互不影響）
+ * Arduino 回傳：
+ *   BTN        長輩按下實體「我吃了」按鈕（短按）
+ *   BTN_LONG   長按按鈕 2 秒：家屬補好藥盒後按，App 記錄「藥盒已補充」
+ *   BOX_OPEN   藥盒被打開（選配：磁簧開關）
+ *
+ * 接線（Arduino UNO）：
+ *   D8  蜂鳴器（無源蜂鳴器＋，另一腳接 GND）
+ *   D3  早上 LED（黃）  D5 中午 LED（藍）  D6 晚上 LED（白/紫）
+ *   D9  警示 LED（紅）  D10 完成 LED（綠）   ← 每顆 LED 串 220Ω 電阻到 GND
+ *   D11 補藥 LED（建議黃色或白色）：藥快吃完、藥盒該補時慢閃
+ *   D2  按鈕：一腳接 D2，另一腳接 GND（使用內建上拉）
+ *   D7  磁簧開關（選配）：一腳接 D7，另一腳接 GND；蓋子關上時導通
+ */
+
+const int PIN_BUZZER = 8;
+const int PIN_LED_MORNING = 3;
+const int PIN_LED_NOON = 5;
+const int PIN_LED_EVENING = 6;
+const int PIN_LED_ALERT = 9;
+const int PIN_LED_OK = 10;
+const int PIN_LED_REFILL = 11;
+const int PIN_BUTTON = 2;
+const int PIN_REED = 7;
+const bool USE_REED = false;          // 有裝磁簧開關再改成 true
+
+const unsigned long SOUND_LIMIT_MS = 60000;  // 單次提醒最多響 60 秒（App 會定時再提醒）
+
+enum Mode { IDLE, REMIND, LATE, MISSED, CALL, DONE };
+Mode mode = IDLE;
+int slotPin = -1;
+unsigned long modeStart = 0;
+unsigned long lastToggle = 0;
+bool blinkOn = false;
+int chaseIndex = 0;
+
+String inputLine = "";
+int lastButton = HIGH;
+unsigned long lastButtonChange = 0;
+unsigned long buttonDownAt = 0;
+bool longSent = false;
+const unsigned long LONG_PRESS_MS = 2000;
+
+bool refillOn = false;              // 需要補藥（獨立於提醒狀態）
+unsigned long refillToggle = 0;
+bool refillBlink = false;
+int lastReed = LOW;
+
+int slotToPin(const String &slot) {
+  if (slot == "morning") return PIN_LED_MORNING;
+  if (slot == "noon") return PIN_LED_NOON;
+  if (slot == "evening") return PIN_LED_EVENING;
+  return -1;
+}
+
+void allOff() {
+  digitalWrite(PIN_LED_MORNING, LOW);
+  digitalWrite(PIN_LED_NOON, LOW);
+  digitalWrite(PIN_LED_EVENING, LOW);
+  digitalWrite(PIN_LED_ALERT, LOW);
+  digitalWrite(PIN_LED_OK, LOW);
+  noTone(PIN_BUZZER);
+}
+
+void setMode(Mode m, int pin) {
+  allOff();
+  mode = m;
+  slotPin = pin;
+  modeStart = millis();
+  lastToggle = 0;
+  blinkOn = false;
+  chaseIndex = 0;
+
+  if (m == MISSED) {
+    digitalWrite(PIN_LED_ALERT, HIGH);
+    if (slotPin >= 0) digitalWrite(slotPin, HIGH);
+    for (int i = 0; i < 3; i++) { tone(PIN_BUZZER, 440, 600); delay(800); }
+  } else if (m == DONE) {
+    digitalWrite(PIN_LED_OK, HIGH);
+    tone(PIN_BUZZER, 1047, 120); delay(150);
+    tone(PIN_BUZZER, 1319, 120); delay(150);
+    tone(PIN_BUZZER, 1568, 200);
+  }
+}
+
+void handleCommand(String line) {
+  line.trim();
+  if (line.length() == 0) return;
+  int comma = line.indexOf(',');
+  String cmd = comma >= 0 ? line.substring(0, comma) : line;
+  String arg = comma >= 0 ? line.substring(comma + 1) : "";
+
+  if (cmd == "REMIND") setMode(REMIND, slotToPin(arg));
+  else if (cmd == "LATE") setMode(LATE, slotToPin(arg));
+  else if (cmd == "MISSED") setMode(MISSED, slotToPin(arg));
+  else if (cmd == "CALL") setMode(CALL, -1);
+  else if (cmd == "TAKEN") setMode(DONE, -1);
+  else if (cmd == "STOP") setMode(IDLE, -1);
+  else if (cmd == "PING") Serial.println("PONG");
+  else if (cmd == "REFILL") {
+    refillOn = (arg == "1");
+    if (!refillOn) digitalWrite(PIN_LED_REFILL, LOW);
+  }
+}
+
+void updateOutputs() {
+  unsigned long now = millis();
+  unsigned long elapsed = now - modeStart;
+  bool soundOn = elapsed < SOUND_LIMIT_MS;
+
+  switch (mode) {
+    case REMIND:
+      // 慢閃：0.5 秒亮 / 0.5 秒暗，每次亮起嗶一聲
+      if (now - lastToggle >= 500) {
+        lastToggle = now;
+        blinkOn = !blinkOn;
+        if (slotPin >= 0) digitalWrite(slotPin, blinkOn);
+        if (blinkOn && soundOn) tone(PIN_BUZZER, 880, 200);
+      }
+      break;
+
+    case LATE:
+      // 快閃＋紅燈，兩聲短嗶
+      if (now - lastToggle >= 250) {
+        lastToggle = now;
+        blinkOn = !blinkOn;
+        if (slotPin >= 0) digitalWrite(slotPin, blinkOn);
+        digitalWrite(PIN_LED_ALERT, blinkOn);
+        if (blinkOn && soundOn) tone(PIN_BUZZER, 988, 120);
+      }
+      break;
+
+    case CALL: {
+      // 三顆燈輪流亮，每一輪響一次
+      if (now - lastToggle >= 300) {
+        lastToggle = now;
+        const int pins[3] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING };
+        for (int i = 0; i < 3; i++) digitalWrite(pins[i], i == chaseIndex ? HIGH : LOW);
+        if (chaseIndex == 0 && soundOn) tone(PIN_BUZZER, 660, 150);
+        chaseIndex = (chaseIndex + 1) % 3;
+      }
+      break;
+    }
+
+    case DONE:
+      if (elapsed > 3000) setMode(IDLE, -1);
+      break;
+
+    default:
+      break;
+  }
+}
+
+// 短按（放開時）送 BTN；按住 2 秒送 BTN_LONG
+void readButton() {
+  int b = digitalRead(PIN_BUTTON);
+  unsigned long now = millis();
+  if (b != lastButton && now - lastButtonChange > 40) {   // 去彈跳
+    lastButtonChange = now;
+    lastButton = b;
+    if (b == LOW) {                 // 按下
+      buttonDownAt = now;
+      longSent = false;
+      tone(PIN_BUZZER, 1200, 60);
+    } else if (!longSent) {         // 放開：短按
+      Serial.println("BTN");
+    }
+  }
+  if (lastButton == LOW && !longSent && now - buttonDownAt >= LONG_PRESS_MS) {
+    longSent = true;
+    Serial.println("BTN_LONG");
+    tone(PIN_BUZZER, 1568, 150); delay(180); tone(PIN_BUZZER, 1568, 150);
+  }
+}
+
+// 補藥燈：每秒閃一次
+void updateRefillLed() {
+  if (!refillOn) return;
+  unsigned long now = millis();
+  if (now - refillToggle >= 1000) {
+    refillToggle = now;
+    refillBlink = !refillBlink;
+    digitalWrite(PIN_LED_REFILL, refillBlink);
+  }
+}
+
+void readReed() {
+  if (!USE_REED) return;
+  int r = digitalRead(PIN_REED);        // LOW = 蓋子關著（導通）
+  if (r != lastReed) {
+    lastReed = r;
+    if (r == HIGH) Serial.println("BOX_OPEN");
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_LED_MORNING, OUTPUT);
+  pinMode(PIN_LED_NOON, OUTPUT);
+  pinMode(PIN_LED_EVENING, OUTPUT);
+  pinMode(PIN_LED_ALERT, OUTPUT);
+  pinMode(PIN_LED_OK, OUTPUT);
+  pinMode(PIN_LED_REFILL, OUTPUT);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+  pinMode(PIN_REED, INPUT_PULLUP);
+  lastReed = digitalRead(PIN_REED);
+  allOff();
+  // 開機自我測試：燈依序亮一次
+  int pins[6] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING, PIN_LED_ALERT, PIN_LED_OK, PIN_LED_REFILL };
+  for (int i = 0; i < 6; i++) { digitalWrite(pins[i], HIGH); delay(120); digitalWrite(pins[i], LOW); }
+  Serial.println("READY");
+}
+
+void loop() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n') { handleCommand(inputLine); inputLine = ""; }
+    else if (c != '\r') inputLine += c;
+    if (inputLine.length() > 40) inputLine = "";
+  }
+  readButton();
+  readReed();
+  updateOutputs();
+  updateRefillLed();
+}

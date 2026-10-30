@@ -1,0 +1,15 @@
+{
+  "name": "medcare-server",
+  "version": "1.0.0",
+  "description": "用藥小幫手伺服器：資料同步、定時提醒、手機推播、LINE 通知",
+  "main": "boot.js",
+  "scripts": {
+    "start": "node boot.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "web-push": "^3.6.7"
+  }
+}
