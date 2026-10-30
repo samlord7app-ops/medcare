@@ -19,9 +19,12 @@ const idbGet = (k) => new Promise((resolve) => {
   } catch (e) { resolve(undefined); }
 });
 const b64ToBuf = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-async function decryptText(enc) {
+// 多位長輩：每位長輩的資料依存取碼前 8 碼分開存（和 App 的 nsKey 一致）
+const nsOf = (p) => (p && p.key ? String(p.key).slice(0, 8) : '');
+const nsGet = (k, ns) => idbGet(ns ? `${k}:${ns}` : k);
+async function decryptText(enc, ns) {
   try {
-    const saved = await idbGet('key');
+    const saved = await nsGet('key', ns);
     const [v, iv, ct] = String(enc || '').split('.');
     if (!saved || v !== 'v1') return null;
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBuf(iv) }, saved.key, b64ToBuf(ct));
@@ -29,7 +32,8 @@ async function decryptText(enc) {
   } catch (e) { return null; }
 }
 async function enrich(p) {
-  const cache = await idbGet('notify');
+  const ns = nsOf(p);
+  const cache = await nsGet('notify', ns);
   const name = cache && cache.elderName;
   if (name && p.title) p.title = p.title.replace(/^長輩/, name);
   if ((p.kind === 'dose' || p.kind === 'late') && p.slot && cache && cache.slots && cache.slots[p.slot] && cache.slots[p.slot].text) {
@@ -37,7 +41,7 @@ async function enrich(p) {
     p.body = `請吃：${s.text}。${s.water ? '記得配一杯溫開水。' : ''}`;
   }
   if (p.enc) {
-    const v = await decryptText(p.enc);
+    const v = await decryptText(p.enc, ns);
     if (p.kind === 'call' && v && v.message) p.body = v.from ? `${v.from}：${v.message}` : v.message;
     else if (typeof v === 'string' && v) p.body = p.kind === 'info' && /確認/.test(p.title || '') ? `「${v}」` : v;
     else if (v && v.message && p.kind === 'info') p.body = `「${v.message}」`;

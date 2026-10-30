@@ -132,6 +132,25 @@
       }
     },
     {
+      "type": "wokwi-led",
+      "id": "led_b",
+      "left": 42.2,
+      "top": -138.0,
+      "attrs": {
+        "color": "purple"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r_b",
+      "left": 28.25,
+      "top": -62.4,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
       "type": "wokwi-pushbutton-6mm",
       "id": "btn",
       "rotate": 90,
@@ -445,6 +464,55 @@
       [
         "v-80",
         "h-18.6"
+      ]
+    ],
+    [
+      "led_b:C",
+      "bb1:20t.a",
+      "",
+      [
+        "$bb"
+      ]
+    ],
+    [
+      "led_b:A",
+      "bb1:21t.a",
+      "",
+      [
+        "$bb"
+      ]
+    ],
+    [
+      "r_b:1",
+      "bb1:20t.b",
+      "",
+      [
+        "$bb"
+      ]
+    ],
+    [
+      "r_b:2",
+      "bb1:20b.f",
+      "",
+      [
+        "$bb"
+      ]
+    ],
+    [
+      "bb1:20b.j",
+      "bb1:bn.16",
+      "black",
+      [
+        "v0"
+      ]
+    ],
+    [
+      "uno:12",
+      "bb1:21t.c",
+      "violet",
+      [
+        "v-88",
+        "h0"
       ]
     ],
     [

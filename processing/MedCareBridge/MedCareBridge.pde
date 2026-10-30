@@ -7,7 +7,7 @@
  *   - Websockets（作者 Lasse Steenbock Vestergaard）
  *   - Serial 為 Processing 內建
  *
- * 畫面：顯示三格藥盒狀態、連線狀態與訊息紀錄，可投影在展示現場當作第二螢幕。
+ * 畫面：顯示四格藥盒（早、中、晚、睡前）狀態、連線狀態與訊息紀錄，可投影在展示現場當作第二螢幕。
  * 鍵盤測試（沒接 Arduino 也能展示）：
  *   B = 模擬按下實體按鈕（送 BTN 給 App）
  *   L = 模擬長按按鈕（送 BTN_LONG 給 App：藥盒已補充）
@@ -29,9 +29,9 @@ Serial arduino;
 WebsocketServer ws;
 PFont font;
 
-String[] SLOT_KEYS = { "morning", "noon", "evening" };
-String[] SLOT_NAMES = { "早上", "中午", "晚上" };
-color[] SLOT_COLORS = { #F59E0B, #0EA5E9, #6366F1 };
+String[] SLOT_KEYS = { "morning", "noon", "evening", "bedtime" };
+String[] SLOT_NAMES = { "早上", "中午", "晚上", "睡前" };
+color[] SLOT_COLORS = { #F59E0B, #0EA5E9, #6366F1, #8B5CF6 };
 
 String state = "IDLE";
 boolean refillOn = false;     // 需要補藥（和提醒狀態分開）        // IDLE / REMIND / LATE / MISSED / CALL / TAKEN
@@ -166,13 +166,15 @@ void draw() {
   textAlign(LEFT, TOP); fill(#0F172A); textSize(30);
   text(stateText(), 24, 88);
 
-  // 三格藥盒
-  int boxW = 260, boxH = 190, gap = 24, x0 = 24, y0 = 150;
-  for (int i = 0; i < 3; i++) {
+  // 四格藥盒（早、中、晚、睡前）
+  int n = SLOT_KEYS.length;
+  int gap = 16, x0 = 24, y0 = 150, boxH = 190;
+  int boxW = (width - x0 * 2 - gap * (n - 1)) / n;
+  for (int i = 0; i < n; i++) {
     int x = x0 + i * (boxW + gap);
     boolean active = (i == activeSlot) || state.equals("CALL");
     color c = SLOT_COLORS[i];
-    if (state.equals("CALL")) active = ((millis() / 300) % 3) == i;
+    if (state.equals("CALL")) active = ((millis() / 300) % n) == i;
     stroke(c); strokeWeight(4);
     if (active && (blink || state.equals("MISSED") || state.equals("TAKEN") || state.equals("CALL"))) fill(state.equals("MISSED") ? #FECACA : state.equals("TAKEN") ? #BBF7D0 : c);
     else fill(255);

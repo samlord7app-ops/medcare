@@ -18,7 +18,9 @@ const URL_ = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/$/, ''
 const TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 const enabled = !!(URL_ && TOKEN);
 const PREFIX = (process.env.MEDCARE_STORE_PREFIX || 'medcare') + ':';
-const FILES = ['config.json', 'vapid.json', 'store.json', 'subs.json', 'line.json'];
+// 固定的檔案；另外每位長輩有 e-<id>-store.json、e-<id>-subs.json（從 elders.json 讀出名單）
+const GLOBAL_FILES = ['config.json', 'vapid.json', 'elders.json', 'line.json', 'store.json', 'subs.json'];
+const okName = (f) => /^[\w.-]+\.json$/.test(f);
 
 async function redis(body, sub = '') {
   const r = await fetch(URL_ + sub, {
@@ -39,14 +41,20 @@ async function pull(dataDir) {
   let lastErr;
   for (let i = 0; i < 8; i++) {
     try {
-      const res = await redis(FILES.map((f) => ['GET', PREFIX + f]), '/pipeline');
-      let n = 0;
-      res.forEach((x, idx) => {
-        if (x && typeof x.result === 'string') {
-          fs.writeFileSync(path.join(dataDir, FILES[idx]), x.result);
-          n++;
-        }
-      });
+      const getAll = async (files) => {
+        if (!files.length) return 0;
+        const res = await redis(files.map((f) => ['GET', PREFIX + f]), '/pipeline');
+        let got = 0;
+        res.forEach((x, idx) => {
+          if (x && x.error) throw new Error(x.error);
+          if (x && typeof x.result === 'string') { fs.writeFileSync(path.join(dataDir, files[idx]), x.result); got++; }
+        });
+        return got;
+      };
+      let n = await getAll(GLOBAL_FILES);
+      let ids = [];
+      try { ids = JSON.parse(fs.readFileSync(path.join(dataDir, 'elders.json'), 'utf8')).map((e) => e.id).filter((id) => /^[\w-]+$/.test(id)); } catch (e) {}
+      n += await getAll(ids.flatMap((id) => [`e-${id}-store.json`, `e-${id}-subs.json`]));
       console.log(`雲端備份：已從 Upstash 讀回 ${n} 個檔案`);
       return true;
     } catch (e) {
@@ -68,7 +76,7 @@ async function flush() {
   const batch = [...pending.entries()];
   pending.clear();
   try {
-    await redis(batch.map(([f, text]) => ['SET', PREFIX + f, text]), '/pipeline');
+    await redis(batch.map(([f, text]) => (text === null ? ['DEL', PREFIX + f] : ['SET', PREFIX + f, text])), '/pipeline');
   } catch (e) {
     console.warn('雲端備份：上傳失敗，稍後重試', e.message);
     batch.forEach(([f, text]) => { if (!pending.has(f)) pending.set(f, text); });
@@ -76,10 +84,11 @@ async function flush() {
   }
 }
 function save(file, text) {
-  if (!enabled || !FILES.includes(file)) return;
+  if (!enabled || !okName(file)) return;
   pending.set(file, text);
   if (!timer) timer = setTimeout(flush, 1000);
 }
+function remove(file) { save(file, null); }
 
 // Render 重新部署時會先送 SIGTERM：把還沒上傳的變更送完再結束
 let exiting = false;
@@ -92,4 +101,4 @@ const onExit = async () => {
 };
 if (enabled) { process.on('SIGTERM', onExit); process.on('SIGINT', onExit); }
 
-module.exports = { enabled, pull, save, flush };
+module.exports = { enabled, pull, save, remove, flush };

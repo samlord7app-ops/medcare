@@ -1,25 +1,25 @@
 #!/usr/bin/env node
 /*
- * 用藥小幫手 伺服器（server.js）
+ * 用藥小幫手 伺服器（server.js）— 多位長輩版
  *
- * 讓長輩的手機「沒開 App 也收得到提醒」：
- *   1. 資料同步：長輩端、家屬端都連到這台伺服器（REST＋SSE），兩支手機即時同步
+ * 一台伺服器可以照顧多位長輩，每位長輩各自獨立：
+ *   - 自己的連結（存取碼）、藥單與紀錄、家庭密碼（端對端加密）、LINE 綁定碼、手機通知
+ *   - 不同家庭只拿得到自家長輩的連結，看不到別人的資料；管理者也看不到藥名（資料是各家用家庭密碼加密的）
+ *   - 管理頁 /admin：新增長輩、取得連結與綁定碼、改代稱、換存取碼、刪除
+ *
+ * 功能：
+ *   1. 資料同步：長輩端、家屬端都連到這台伺服器（REST＋SSE）
  *   2. 伺服器排程：每 15 秒檢查一次，時間到／未服用／漏服都由伺服器發通知
  *   3. 手機通知欄：Web Push（PWA），通知上可直接按「我吃了」
- *   4. LINE 官方帳號（設定 LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN 後啟用）
+ *   4. LINE 官方帳號：只發「漏服通知」給家屬（省免費額度）；長輩回「我吃了」「今天」照常可用
  *   5. 端對端加密：藥名、劑量、庫存、備註、長輩稱呼、家屬密碼、家人提醒內容都在手機上加密（data.enc），
- *      伺服器只看得到排程需要的欄位（早中晚時間、每餐吃了沒、療程起訖日），通知文字不含藥名，
- *      手機收到通知時才由 sw.js 從手機本機補上藥名。
+ *      伺服器只看得到排程需要的欄位（早中晚時間、每餐吃了沒、療程起訖日）
  *
- * 執行：
- *   cd server && npm install && npm start
- *   手機要收推播必須是 https：另開終端機執行
- *   cloudflared tunnel --url http://localhost:3000
- *
- * 環境變數（LINE 選配）：
- *   LINE_CHANNEL_ACCESS_TOKEN、LINE_CHANNEL_SECRET
+ * 環境變數：
  *   UPSTASH_REDIS_REST_URL、UPSTASH_REDIS_REST_TOKEN（Render 免費版必設：資料存到雲端，重開不遺失；見 storage.js）
- *   PORT（預設 3000）、PUBLIC_URL（tunnel 網址，印連結用）
+ *   LINE_CHANNEL_ACCESS_TOKEN、LINE_CHANNEL_SECRET（選配）
+ *   ADMIN_KEY（選配：管理頁密碼；沒設定會自動產生並印在 Logs）
+ *   PORT（預設 3000）、PUBLIC_URL（印連結用；Render 會自動提供）
  */
 // 雲端主機多半是 UTC 時區；吃藥時間一律照台灣時間算
 if (!process.env.TZ) process.env.TZ = 'Asia/Taipei';
@@ -38,8 +38,8 @@ const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = process.env.MEDCARE_DATA_DIR || path.join(ROOT, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const readJSON = (f, def) => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); } catch (e) { return def; } };
 const storage = require('./storage');   // 選配：Upstash 雲端備份（Render 免費版用）
+const readJSON = (f, def) => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); } catch (e) { return def; } };
 const writeJSON = (f, obj) => {
   const p = path.join(DATA_DIR, f);
   const text = JSON.stringify(obj, null, 1);
@@ -47,15 +47,15 @@ const writeJSON = (f, obj) => {
   fs.renameSync(p + '.tmp', p);
   storage.save(f, text);
 };
+const removeJSON = (f) => { try { fs.unlinkSync(path.join(DATA_DIR, f)); } catch (e) {} storage.remove(f); };
+const randKey = () => crypto.randomBytes(9).toString('base64url');
+const safeEq = (a, b) => { const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || '')); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); };
 
 const fileCfg = readJSON('config.json', {});
-// 雲端（Render 免費版）硬碟重開會清空，所以金鑰可改放環境變數，網址才不會每次變
-if (process.env.MEDCARE_ACCESS_KEY) fileCfg.accessKey = process.env.MEDCARE_ACCESS_KEY.trim();
-if (!fileCfg.accessKey) fileCfg.accessKey = crypto.randomBytes(9).toString('base64url');
-if (!fileCfg.bindCode) fileCfg.bindCode = String(crypto.randomInt(100000, 1000000));
+if (!fileCfg.adminKey) fileCfg.adminKey = randKey() + randKey();
 writeJSON('config.json', fileCfg);
 const cfg = {
-  ...fileCfg,
+  adminKey: (process.env.ADMIN_KEY || '').trim() || fileCfg.adminKey,
   port: Number(process.env.PORT) || fileCfg.port || 3000,
   lineToken: process.env.LINE_CHANNEL_ACCESS_TOKEN || fileCfg.lineToken || '',
   lineSecret: process.env.LINE_CHANNEL_SECRET || fileCfg.lineSecret || '',
@@ -76,16 +76,12 @@ if (webpush) {
   webpush.setVapidDetails('mailto:medcare@example.com', vapid.publicKey, vapid.privateKey);
 }
 
-let store = scrubLegacy(readJSON('store.json', { rev: 0, data: null }));
-writeJSON('store.json', store);
-let subs = readJSON('subs.json', []);          // { role, subscription, device, at }
-let lineUsers = readJSON('line.json', []);     // { userId, role, at }
-
 // ---------- 共用工具（與 App.jsx 相同規則） ----------
 const SLOTS = [
   { key: 'morning', label: '早上' },
   { key: 'noon', label: '中午' },
   { key: 'evening', label: '晚上' },
+  { key: 'bedtime', label: '睡前' },
 ];
 const slotOf = (k) => SLOTS.find((s) => s.key === k);
 const pad = (n) => String(n).padStart(2, '0');
@@ -97,56 +93,6 @@ const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(3
 // 有設定服用期間（處方箋天數）的藥，只在期間內提醒
 const medActive = (m, day = dateKey()) => (!m.startDate || day >= m.startDate) && (!m.endDate || day <= m.endDate);
 const medsForSlot = (meds, k, day = dateKey()) => (meds || []).filter((m) => (m.slots || []).includes(k) && medActive(m, day));
-// ---------- 補藥（與 App.jsx 相同規則） ----------
-const parseDoseNum = (dose) => {
-  const s = String(dose || '');
-  if (/半/.test(s)) return 0.5;
-  const f = s.match(/(\d+)\s*\/\s*(\d+)/);
-  if (f) return Number(f[1]) / Number(f[2]);
-  const n = s.match(/\d+(\.\d+)?/);
-  return n ? Number(n[0]) : 1;
-};
-const hasStock = (m) => m.stock !== undefined && m.stock !== null && m.stock !== '' && !Number.isNaN(Number(m.stock));
-const medPerDay = (m) => parseDoseNum(m.dose) * (m.slots || []).length;
-const stockDaysLeft = (m) => { const pd = medPerDay(m); return pd > 0 ? Math.floor(Number(m.stock) / pd) : Infinity; };
-const daysBetween = (a, b) => Math.round((new Date(`${b}T00:00:00`) - new Date(`${a}T00:00:00`)) / 86400000);
-const shiftDay = (day, n) => { const d = new Date(`${day}T00:00:00`); d.setDate(d.getDate() + n); return dateKey(d); };
-const mdText = (day) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
-const fmtQty = (n) => String(Math.round(Number(n) * 100) / 100);
-const consumeStock = (meds, slotKey, day = dateKey()) => (meds || []).map((m) => (
-  (m.slots || []).includes(slotKey) && medActive(m, day) && hasStock(m)
-    ? { ...m, stock: Math.max(0, Math.round((Number(m.stock) - parseDoseNum(m.dose)) * 100) / 100) }
-    : m));
-const computeRefill = (data, day = dateKey()) => {
-  const out = [];
-  const alertDays = Number(data.settings?.refillAlertDays ?? 3);
-  (data.meds || []).forEach((m) => {
-    if (m.endDate && day > m.endDate) return;
-    if (hasStock(m) && (m.slots || []).length) {
-      const left = stockDaysLeft(m);
-      const untilEnd = m.endDate ? daysBetween(day, m.endDate) + 1 : Infinity;
-      if (left <= alertDays && left < untilEnd) out.push({ key: `stock-${m.id}`, text: Number(m.stock) <= 0 ? `${m.name} 已經吃完了` : `${m.name} 剩 ${fmtQty(m.stock)} 顆，約 ${left} 天份` });
-    }
-    if (m.nextPickup) {
-      const d = daysBetween(day, m.nextPickup);
-      if (d <= alertDays) out.push({ key: `pickup-${m.id}-${m.nextPickup}`, text: d < 0 ? `${m.name} 的領藥日 ${mdText(m.nextPickup)} 已經過了` : d === 0 ? `${m.name} 今天要領藥` : `${m.name} 再 ${d} 天要領藥（${mdText(m.nextPickup)}）` });
-    }
-  });
-  const pb = data.settings?.pillbox;
-  if (pb?.enabled && pb.lastRefill) {
-    const due = shiftDay(pb.lastRefill, Number(pb.days || 7));
-    const d = daysBetween(day, due);
-    if (d <= Number(pb.alertBefore ?? 1)) out.push({ key: `pillbox-${pb.lastRefill}`, text: d <= 0 ? '藥盒的藥吃完了，該補藥盒了' : `藥盒再 ${d} 天要補（${mdText(due)}）` });
-  }
-  return out;
-};
-const dueRefillNotices = (data, now = new Date()) => {
-  const h = now.getHours();
-  if ((h < 8 || h >= 21) && !process.env.MEDCARE_REFILL_ANYTIME) return [];   // 晚上不吵家屬（測試時可用環境變數略過）
-  const today = dateKey(now);
-  return computeRefill(data, today).filter((r) => (data.refillNotified || {})[r.key] !== today);
-};
-
 // ---------- 端對端加密：只收加密過的資料，並且只留下排程需要的欄位 ----------
 const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
 const isStr = (v, max = 5e6) => typeof v === 'string' && v.length > 0 && v.length < max;
@@ -177,39 +123,91 @@ function scrubLegacy(st) {
 }
 
 const addEvent = (events, e) => [{ id: uid(), at: new Date().toISOString(), ...e }, ...(events || [])].slice(0, 200);
-const elderName = () => '長輩';   // 稱呼已加密，伺服器不知道；手機收到通知時會換成真正的稱呼
 
+// ---------- 長輩名冊（每位長輩一個 tenant） ----------
+// elders.json：[{ id, label, accessKey, bindCode, createdAt }]
+//   label 是管理者取的「代稱」（例如「A家外公」），會出現在家屬通知與 LINE；請不要用全名
+// 每位長輩的資料：e-<id>-store.json（加密資料）、e-<id>-subs.json（手機通知訂閱）
+// line.json：[{ userId, role: 'elder'|'family', elderId, at }]，同一個 LINE 帳號可以當好幾位長輩的家屬
+const storeFile = (id) => `e-${id}-store.json`;
+const subsFile = (id) => `e-${id}-subs.json`;
+const newBindCode = (taken) => { let c; do { c = String(crypto.randomInt(100000, 1000000)); } while (taken.has(c)); return c; };
+const newElderId = () => 'e' + crypto.randomBytes(4).toString('hex');
+
+let elders = readJSON('elders.json', null);
+let lineUsers = readJSON('line.json', []);
+if (!Array.isArray(elders)) {
+  // 從單一長輩版升級：原本的連結、綁定碼、資料、通知訂閱、LINE 綁定都沿用，成為第 1 位長輩
+  const legacyStore = readJSON('store.json', null);
+  const legacySubs = readJSON('subs.json', null);
+  const first = {
+    id: 'e1',
+    label: '長輩1',
+    accessKey: (process.env.MEDCARE_ACCESS_KEY || '').trim() || fileCfg.accessKey || randKey(),
+    bindCode: fileCfg.bindCode || String(crypto.randomInt(100000, 1000000)),
+    createdAt: new Date().toISOString(),
+  };
+  elders = [first];
+  writeJSON(storeFile(first.id), scrubLegacy(legacyStore || { rev: 0, data: null }));
+  writeJSON(subsFile(first.id), Array.isArray(legacySubs) ? legacySubs : []);
+  lineUsers = lineUsers.map((u) => ({ ...u, elderId: u.elderId || first.id }));
+  writeJSON('line.json', lineUsers);
+  writeJSON('elders.json', elders);
+  if (legacyStore) removeJSON('store.json');
+  if (legacySubs) removeJSON('subs.json');
+  if (fileCfg.accessKey || fileCfg.bindCode) { delete fileCfg.accessKey; delete fileCfg.bindCode; writeJSON('config.json', fileCfg); }
+  console.log(legacyStore ? '已升級為多位長輩版：原本的長輩成為「長輩1」，連結與綁定碼不變' : '建立第一位長輩「長輩1」');
+}
+const saveElders = () => writeJSON('elders.json', elders);
+const saveLine = () => writeJSON('line.json', lineUsers);
+
+// 執行中的狀態
+const tenants = new Map();   // id → T
+const byKey = new Map();     // accessKey → T
+function loadTenant(meta) {
+  const T = {
+    meta,
+    store: scrubLegacy(readJSON(storeFile(meta.id), { rev: 0, data: null })),
+    subs: readJSON(subsFile(meta.id), []),
+    streams: new Set(),
+    presence: { elderAt: 0, hw: 'off' },
+    dayState: { date: '', slots: {} },
+  };
+  tenants.set(meta.id, T);
+  byKey.set(meta.accessKey, T);
+  return T;
+}
+elders.forEach(loadTenant);
+const label = (T) => T.meta.label || '長輩';
 
 // ---------- 即時同步（SSE） ----------
-const streams = new Set();
-let presence = { elderAt: 0, hw: 'off' };
 const sse = (res, type, payload) => res.write(`event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`);
-const broadcast = (type, payload) => streams.forEach((s) => { try { sse(s, type, payload); } catch (e) {} });
-setInterval(() => streams.forEach((s) => { try { s.write(': ping\n\n'); } catch (e) {} }), 25000);
+const broadcast = (T, type, payload) => T.streams.forEach((s) => { try { sse(s, type, payload); } catch (e) {} });
+setInterval(() => tenants.forEach((T) => T.streams.forEach((s) => { try { s.write(': ping\n\n'); } catch (e) {} })), 25000);
 
-const commit = (mutator) => {
-  if (!store.data) return;
-  const prev = store.data;
+const commit = (T, mutator) => {
+  if (!T.store.data) return;
+  const prev = T.store.data;
   const next = mutator(prev);
   if (!next || next === prev) return;
-  store = { rev: store.rev + 1, data: next };
-  writeJSON('store.json', store);
-  broadcast('data', store);
+  T.store = { rev: T.store.rev + 1, data: next };
+  writeJSON(storeFile(T.meta.id), T.store);
+  broadcast(T, 'data', T.store);
 };
 
 // ---------- 通知：Web Push ＋ LINE ----------
-async function pushTo(role, payload) {
+async function pushTo(T, role, payload) {
   if (!webpush) return 0;
-  const targets = subs.filter((s) => s.role === role);
+  const targets = T.subs.filter((s) => s.role === role);
   let sent = 0;
   await Promise.all(targets.map(async (s) => {
     try {
-      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: cfg.accessKey, url: `/#${role}` }), { TTL: 3600, urgency: 'high' });
+      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role}` }), { TTL: 3600, urgency: 'high' });
       sent++;
     } catch (err) {
       if (err.statusCode === 404 || err.statusCode === 410) {
-        subs = subs.filter((x) => x !== s);   // 訂閱已失效（解除安裝、清除資料）
-        writeJSON('subs.json', subs);
+        T.subs = T.subs.filter((x) => x !== s);   // 訂閱已失效（解除安裝、清除資料）
+        writeJSON(subsFile(T.meta.id), T.subs);
       } else {
         console.warn('推播失敗', err.statusCode || '', err.body || err.message);
       }
@@ -232,27 +230,28 @@ async function lineCall(apiPath, body) {
 }
 const quick = (labels) => ({ items: labels.map((l) => ({ type: 'action', action: { type: 'message', label: l, text: l } })) });
 const lineText = (text, quickLabels) => ({ type: 'text', text, ...(quickLabels ? { quickReply: quick(quickLabels) } : {}) });
-async function lineTo(role, text, quickLabels) {
-  const users = lineUsers.filter((u) => u.role === role);
+async function lineTo(T, role, text, quickLabels) {
+  const users = lineUsers.filter((u) => u.role === role && u.elderId === T.meta.id);
   await Promise.all(users.map((u) => lineCall('/v2/bot/message/push', { to: u.userId, messages: [lineText(text, quickLabels)] })));
   return users.length;
 }
 const lineReply = (token, text, quickLabels) => lineCall('/v2/bot/message/reply', { replyToken: token, messages: [lineText(text, quickLabels)] });
 
 /**
- * notify(role, { title, body, kind, slot, tag }, { line: 文字 | false, quick: [按鈕] })
- * kind: dose / late / missed / call / info
+ * notify(T, role, { title, body, kind, slot, tag }, { line: 文字 })
+ * LINE 只在有給 line 文字時才發（目前只有漏服通知家屬），其餘只走手機推播
  */
-async function notify(role, n, opt = {}) {
-  const pushed = await pushTo(role, n);
+async function notify(T, role, n, opt = {}) {
+  const pushed = await pushTo(T, role, n);
   let lined = 0;
-  if (opt.line !== false) lined = await lineTo(role, opt.line || `【${n.title}】\n${n.body}`, opt.quick);
-  console.log(`通知 ${role === 'elder' ? '長輩' : '家屬'}：${n.title}（推播 ${pushed}、LINE ${lined}）`);
+  if (opt.line) lined = await lineTo(T, role, opt.line, opt.quick);
+  console.log(`通知 ${label(T)} ${role === 'elder' ? '長輩' : '家屬'}：${n.title}（推播 ${pushed}、LINE ${lined}）`);
 }
 
 // ---------- 服藥記錄 ----------
 // 找「現在該吃」的時段：已到時間且未記錄的時段中最近的一個；都沒有就找 60 分鐘內快到的
 function findDueSlot(d, now = new Date(), earlyMin = 60) {
+  if (!d?.settings) return undefined;
   const k = dateKey(now);
   const nm = nowMin(now);
   const open = SLOTS.filter((s) => {
@@ -269,10 +268,10 @@ function findDueSlot(d, now = new Date(), earlyMin = 60) {
   return soon ? soon.s : undefined;
 }
 
-function markTaken(slotKey, source) {
+function markTaken(T, slotKey, source) {
   const k = dateKey();
-  if (!store.data || store.data.logs?.[k]?.[slotKey]?.status === 'taken') return false;
-  commit((d) => ({
+  if (!T.store.data || T.store.data.logs?.[k]?.[slotKey]?.status === 'taken') return false;
+  commit(T, (d) => ({
     ...d,
     logs: { ...d.logs, [k]: { ...(d.logs?.[k] || {}), [slotKey]: { status: 'taken', at: new Date().toISOString(), source } } },
     events: addEvent(d.events, { type: 'taken', slot: slotKey, source }),
@@ -281,38 +280,37 @@ function markTaken(slotKey, source) {
 }
 
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
-let dayState = { date: '', slots: {} };
-async function tick() {
-  const d = store.data;
+async function tick(T) {
+  const d = T.store.data;
   if (!d || !d.settings) return;
   const now = new Date();
   const k = dateKey(now);
   const nm = nowMin(now);
-  if (dayState.date !== k) dayState = { date: k, slots: {} };
-
+  if (T.dayState.date !== k) T.dayState = { date: k, slots: {} };
   // 補藥：伺服器看不到庫存與領藥日，改由手機判斷後送出 refill 事件（見 onClientChange）
 
   for (const s of SLOTS) {
     const meds = medsForSlot(d.meds, s.key);
     if (!meds.length) continue;
-    const rec = store.data.logs?.[k]?.[s.key];
+    const rec = T.store.data.logs?.[k]?.[s.key];
     if (rec && (rec.status === 'taken' || rec.status === 'missed')) continue;
     const time = d.settings.slots[s.key];
     const due = toMin(time);
     if (nm < due) continue;
     const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
     if (d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000) continue;
-    const st = dayState.slots[s.key] || (dayState.slots[s.key] = { count: 0, last: 0, lateSent: false });
+    const st = T.dayState.slots[s.key] || (T.dayState.slots[s.key] = { count: 0, last: 0, lateSent: false });
 
-    // 超過寬限時間 → 漏服
+    // 超過寬限時間 → 漏服：手機通知＋LINE 通知家屬（唯一會發 LINE 的情況）
     if (nm >= due + Number(d.settings.graceMin || 30)) {
-      commit((dd) => ({
+      commit(T, (dd) => ({
         ...dd,
         logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [s.key]: { status: 'missed', at: now.toISOString() } } },
         events: addEvent(dd.events, { type: 'missed', slot: s.key }),
       }));
-      await notify('family', { title: `${elderName()}${s.label}的藥漏服`, body: `${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。`, kind: 'missed', slot: s.key, tag: `missed-${k}-${s.key}` });
-      await notify('elder', { title: `${s.label}的藥還沒吃`, body: '已經通知家人。要不要補吃，請先問家人或藥師。', kind: 'missed', slot: s.key, tag: `dose-${k}-${s.key}` }, { line: false });
+      await notify(T, 'family', { title: `${label(T)}${s.label}的藥漏服`, body: `${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。`, kind: 'missed', slot: s.key, tag: `missed-${k}-${s.key}` },
+        { line: `【漏服通知】${label(T)}\n${s.label} ${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。\n請關心一下，要不要補吃請先問醫師或藥師。` });
+      await notify(T, 'elder', { title: `${s.label}的藥還沒吃`, body: '已經通知家人。要不要補吃，請先問家人或藥師。', kind: 'missed', slot: s.key, tag: `dose-${k}-${s.key}` });
       continue;
     }
 
@@ -323,105 +321,170 @@ async function tick() {
       st.count += 1;
       st.last = now.getTime();
       const late = st.count > 1;
-      // 藥名在手機上才補上（sw.js 讀手機本機資料）；LINE 只說時段，不寫藥名
-      await notify('elder', {
-        title: late ? `${s.label}的藥還沒吃喔（第 ${st.count} 次提醒）` : `${elderName()}，${s.label}吃藥時間到了`,
+      // 藥名在手機上才補上（sw.js 讀手機本機資料）；每日提醒只走手機推播，不發 LINE
+      await notify(T, 'elder', {
+        title: late ? `${s.label}的藥還沒吃喔（第 ${st.count} 次提醒）` : `長輩，${s.label}吃藥時間到了`,
         body: `${s.label}有 ${meds.length} 種藥要吃，打開 App 看要吃哪些。`,
         kind: late ? 'late' : 'dose', slot: s.key, tag: `dose-${k}-${s.key}`,
-      }, {
-        // LINE 只在第一次提醒時傳，避免用完免費額度
-        line: late ? false : `【吃藥時間到了】${s.label} ${time}\n要吃哪些藥請打開用藥小幫手查看。\n吃完請按下方「我吃了」`,
-        quick: ['我吃了'],
       });
       if (late && !st.lateSent) {
         st.lateSent = true;
-        commit((dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: s.key }) }));
-        await notify('family', { title: `${elderName()}${s.label}的藥還沒吃`, body: `${time} 的藥時間已到，尚未服用，已再次提醒。`, kind: 'info', tag: `late-${k}-${s.key}` }, { line: false });
+        commit(T, (dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: s.key }) }));
+        await notify(T, 'family', { title: `${label(T)}${s.label}的藥還沒吃`, body: `${time} 的藥時間已到，尚未服用，已再次提醒。`, kind: 'info', tag: `late-${k}-${s.key}` });
       }
     }
   }
 }
 
-// 客戶端改了資料 → 找出需要通知的變化
-async function onClientChange(prev, next) {
+// 客戶端改了資料 → 找出需要通知的變化（都只走手機推播）
+async function onClientChange(T, prev, next) {
   const prevCalls = new Set((prev?.calls || []).map((c) => c.id));
   for (const c of next.calls || []) {
     if (prevCalls.has(c.id) || c.ack) continue;
-    await notify('elder', { title: '家人提醒', body: '家人傳了一則提醒給您。', enc: c.enc, kind: 'call', slot: c.slot || null, callId: c.id, tag: `call-${c.id}` }, {
-      line: '【家人提醒】\n家人傳了一則提醒給您，請打開用藥小幫手查看。',
-      quick: c.slot ? ['我吃了', '知道了'] : ['知道了'],
-    });
+    await notify(T, 'elder', { title: '家人提醒', body: '家人傳了一則提醒給您。', enc: c.enc, kind: 'call', slot: c.slot || null, callId: c.id, tag: `call-${c.id}` });
   }
   const prevEvents = new Set((prev?.events || []).map((e) => e.id));
   for (const e of next.events || []) {
     if (prevEvents.has(e.id)) continue;
     if (Date.now() - new Date(e.at || 0).getTime() > 15 * 60000) continue;   // 舊事件不再通知
-    if (e.type === 'call_ack') await notify('family', { title: `${elderName()}已確認提醒`, body: '長輩已經看到您的提醒。', enc: e.enc, kind: 'info', tag: `ack-${e.id}` }, { line: false });
-    if (e.type === 'refill') await notify('family', { title: `${elderName()}需要補藥`, body: '有藥快吃完或該領藥了，請打開 App 查看。', enc: e.enc, kind: 'info', tag: `refill-${e.id}` }, { line: '【需要補藥】\n有藥快吃完或該領藥了，請打開用藥小幫手查看。' });
+    if (e.type === 'call_ack') await notify(T, 'family', { title: `${label(T)}已確認提醒`, body: '長輩已經看到您的提醒。', enc: e.enc, kind: 'info', tag: `ack-${e.id}` });
+    if (e.type === 'refill') await notify(T, 'family', { title: `${label(T)}需要補藥`, body: '有藥快吃完或該領藥了，請打開 App 查看。', enc: e.enc, kind: 'info', tag: `refill-${e.id}` });
   }
 }
 
-function ackCall(callId, took) {
-  const c = (store.data?.calls || []).find((x) => !x.ack && (!callId || x.id === callId));
+function ackCall(T, callId, took) {
+  const c = (T.store.data?.calls || []).find((x) => !x.ack && (!callId || x.id === callId));
   if (!c) return null;
-  commit((d) => ({
+  commit(T, (d) => ({
     ...d,
     calls: d.calls.map((x) => (x.id === c.id ? { ...x, ack: true, ackAt: new Date().toISOString(), took } : x)),
     events: addEvent(d.events, { type: 'call_ack', enc: c.enc }),
   }));
-  notify('family', { title: `${elderName()}已確認提醒`, body: '長輩已經看到您的提醒。', enc: c.enc, kind: 'info', tag: `ack-${c.id}` }, { line: false });
-  if (took && c.slot) markTaken(c.slot, 'line');
+  notify(T, 'family', { title: `${label(T)}已確認提醒`, body: '長輩已經看到您的提醒。', enc: c.enc, kind: 'info', tag: `ack-${c.id}` });
+  if (took && c.slot) markTaken(T, c.slot, 'line');
   return c;
 }
 
-function todaySummary() {
-  const d = store.data;
-  if (!d) return '尚無資料';
+function todaySummary(T) {
+  const d = T.store.data;
+  if (!d?.settings) return '尚無資料';
   const k = dateKey();
-  return SLOTS.filter((s) => medsForSlot(d.meds, s.key).length).map((s) => {
+  const lines = SLOTS.filter((s) => medsForSlot(d.meds, s.key).length).map((s) => {
     const r = d.logs?.[k]?.[s.key];
     const st = r?.status === 'taken' ? `已服用 ${fmtTime(r.at)}` : r?.status === 'missed' ? '漏服' : nowMin() >= toMin(d.settings.slots[s.key]) ? '尚未服用' : '還沒到';
     return `${s.label} ${d.settings.slots[s.key]}：${st}`;
-  }).join('\n');
+  });
+  return lines.length ? lines.join('\n') : '今天沒有要吃的藥';
 }
 
 // ---------- LINE webhook ----------
+const HELP_BIND = '長輩請傳：綁定長輩 綁定碼\n家屬請傳：綁定家屬 綁定碼\n（綁定碼在家屬版 App 的「設定」頁；照顧好幾位長輩，就每位各傳一次）';
+// 傳「說明」時的完整教學
+const HELP_FULL = [
+  '【用藥小幫手 使用說明】',
+  '',
+  '▍如何綁定（第一次使用）',
+  '1. 先拿到綁定碼（6 位數字）：在家屬版 App「設定 → 手機通知」，或問幫忙設定的家人',
+  '2. 在這裡傳訊息：',
+  '　長輩傳：綁定長輩 123456',
+  '　家屬傳：綁定家屬 123456',
+  '　（123456 換成您的綁定碼，中間空格可有可無）',
+  '3. 收到「綁定成功」就完成了',
+  '・照顧好幾位長輩：每位長輩的綁定碼各傳一次「綁定家屬 綁定碼」',
+  '',
+  '▍綁定後可以做什麼',
+  '・長輩：吃完藥傳「我吃了」記錄；傳「今天」看今天吃了沒',
+  '・家屬：長輩漏服藥時會收到 LINE 通知；傳「今天」看長輩今天的狀況',
+  '・每天的吃藥提醒會用手機的「用藥小幫手」App 通知',
+  '',
+  '▍如何解除綁定',
+  '・傳「解除綁定」：全部解除，之後不會再收到 LINE 通知',
+  '・傳「解除綁定 123456」：只解除這一位長輩',
+  '・直接封鎖這個帳號，也會自動解除',
+  '',
+  '想再看一次，傳「說明」就好。',
+].join('\n');
+const isHelp = (t) => /^(說明|使用說明|幫助|help|\?|？|教學|怎麼用|如何使用|綁定|如何綁定|怎麼綁定|綁定說明|解除|如何解除|怎麼解除|解除說明)$/i.test(t);
+const HELP_QUICK = ['說明'];
 async function handleLine(events) {
   for (const ev of events || []) {
     const userId = ev.source?.userId;
     if (!userId) continue;
-    const me = lineUsers.find((u) => u.userId === userId);
+    const mine = lineUsers.filter((u) => u.userId === userId && tenants.has(u.elderId));
     if (ev.type === 'follow') {
-      await lineReply(ev.replyToken, '歡迎使用用藥小幫手！\n長輩請傳：綁定長輩 綁定碼\n家屬請傳：綁定家屬 綁定碼\n（綁定碼在家屬版 App 的「設定」頁）');
+      await lineReply(ev.replyToken, `歡迎使用用藥小幫手！\n\n${HELP_FULL}`, HELP_QUICK);
+      continue;
+    }
+    // 封鎖或刪除官方帳號 → 自動解除所有綁定
+    if (ev.type === 'unfollow') {
+      if (mine.length) { lineUsers = lineUsers.filter((u) => u.userId !== userId); saveLine(); console.log('LINE：有人封鎖官方帳號，已解除綁定'); }
       continue;
     }
     if (ev.type !== 'message' || ev.message?.type !== 'text') continue;
     const t = String(ev.message.text || '').replace(/\s+/g, '');
-    const bind = t.match(/^綁定(長輩|家屬)(\d{6})$/);
-    if (bind) {
-      if (bind[2] !== cfg.bindCode) { await lineReply(ev.replyToken, '綁定碼不正確，請到家屬版 App 設定頁確認。'); continue; }
-      const role = bind[1] === '長輩' ? 'elder' : 'family';
-      lineUsers = [...lineUsers.filter((u) => u.userId !== userId), { userId, role, at: new Date().toISOString() }];
-      writeJSON('line.json', lineUsers);
-      await lineReply(ev.replyToken, role === 'elder' ? '綁定成功！時間到了會用 LINE 提醒您吃藥，吃完回覆「我吃了」就好。' : '綁定成功！長輩漏服藥或確認提醒時，會用 LINE 通知您。');
+
+    if (isHelp(t)) {
+      const bound = mine.map((u) => `・${label(tenants.get(u.elderId))}（${u.role === 'elder' ? '長輩本人' : '家屬'}）`);
+      await lineReply(ev.replyToken, HELP_FULL + (bound.length ? `\n\n您目前綁定：\n${bound.join('\n')}` : '\n\n您目前還沒有綁定。'), HELP_QUICK);
       continue;
     }
-    if (!me) { await lineReply(ev.replyToken, '請先綁定：傳「綁定長輩 綁定碼」或「綁定家屬 綁定碼」'); continue; }
 
+    const bind = t.match(/^綁定(長輩|家屬)(\d{6})$/);
+    if (bind) {
+      const T = [...tenants.values()].find((x) => x.meta.bindCode === bind[2]);
+      if (!T) { await lineReply(ev.replyToken, '綁定碼不正確，請到家屬版 App「設定 → 手機通知」確認 6 位數字。\n需要教學請傳「說明」。', HELP_QUICK); continue; }
+      const role = bind[1] === '長輩' ? 'elder' : 'family';
+      // 一個 LINE 帳號只能當一位長輩；當家屬可以同時照顧好幾位
+      lineUsers = lineUsers.filter((u) => !(u.userId === userId && (u.elderId === T.meta.id || (role === 'elder' && u.role === 'elder'))));
+      lineUsers.push({ userId, role, elderId: T.meta.id, at: new Date().toISOString() });
+      saveLine();
+      await lineReply(ev.replyToken, role === 'elder'
+        ? '綁定成功！吃完藥可以回覆「我吃了」記錄，想看今天的狀況回覆「今天」。吃藥提醒會用手機的「用藥小幫手」App 通知您。'
+        : `綁定成功！${label(T)}漏服藥時，會用 LINE 通知您。\n照顧其他長輩、或想解除綁定，請傳「說明」。`, role === 'elder' ? ['我吃了', '今天', '說明'] : ['今天', '說明']);
+      continue;
+    }
+
+    const unbind = t.match(/^解除綁定(\d{6})?$/);
+    if (unbind) {
+      if (!mine.length) { await lineReply(ev.replyToken, '您目前沒有綁定喔。'); continue; }
+      if (unbind[1]) {
+        const T = [...tenants.values()].find((x) => x.meta.bindCode === unbind[1]);
+        const had = T && mine.some((u) => u.elderId === T.meta.id);
+        if (!had) { await lineReply(ev.replyToken, '找不到這個綁定碼的綁定。'); continue; }
+        lineUsers = lineUsers.filter((u) => !(u.userId === userId && u.elderId === T.meta.id));
+        saveLine();
+        await lineReply(ev.replyToken, `已解除「${label(T)}」的綁定。`);
+      } else {
+        lineUsers = lineUsers.filter((u) => u.userId !== userId);
+        saveLine();
+        await lineReply(ev.replyToken, '已解除全部綁定，之後不會再用 LINE 通知您。想重新綁定時，再傳「綁定長輩 綁定碼」或「綁定家屬 綁定碼」。');
+      }
+      continue;
+    }
+    if (!mine.length) { await lineReply(ev.replyToken, `請先綁定：\n${HELP_BIND}\n\n完整教學請傳「說明」。`, HELP_QUICK); continue; }
+
+    const asElder = mine.find((u) => u.role === 'elder');
+    const elderT = asElder && tenants.get(asElder.elderId);
+    const familyTs = mine.filter((u) => u.role === 'family').map((u) => tenants.get(u.elderId));
     if (/^(我吃了|吃了|吃過了|已服用|已經吃了)$/.test(t)) {
-      if (me.role !== 'elder') { await lineReply(ev.replyToken, '「我吃了」要由長輩的 LINE 傳送喔。'); continue; }
-      const pending = (store.data?.calls || []).find((x) => !x.ack && x.slot);
-      if (pending) ackCall(pending.id, true);
-      const s = pending ? slotOf(pending.slot) : findDueSlot(store.data);
-      if (s && (pending || markTaken(s.key, 'line'))) await lineReply(ev.replyToken, `好的，已經記錄${s.label}的藥了。`);
+      if (!elderT) { await lineReply(ev.replyToken, '「我吃了」要由長輩的 LINE 傳送喔。'); continue; }
+      const pending = (elderT.store.data?.calls || []).find((x) => !x.ack && x.slot);
+      if (pending) ackCall(elderT, pending.id, true);
+      const s = pending ? slotOf(pending.slot) : findDueSlot(elderT.store.data);
+      if (s && (pending || markTaken(elderT, s.key, 'line'))) await lineReply(ev.replyToken, `好的，已經記錄${s.label}的藥了。`);
       else await lineReply(ev.replyToken, '現在沒有需要吃的藥喔。');
     } else if (t === '知道了') {
-      const c = ackCall(null, false);
+      const c = elderT ? ackCall(elderT, null, false) : null;
       await lineReply(ev.replyToken, c ? '好的，已經告訴家人。' : '目前沒有新的提醒。');
     } else if (/^(今天|查詢|狀態)$/.test(t)) {
-      await lineReply(ev.replyToken, `今天的用藥：\n${todaySummary()}`);
+      const parts = [];
+      if (elderT) parts.push(`今天的用藥：\n${todaySummary(elderT)}`);
+      familyTs.forEach((T) => parts.push(`【${label(T)}】\n${todaySummary(T)}`));
+      await lineReply(ev.replyToken, parts.join('\n\n'));
     } else {
-      await lineReply(ev.replyToken, me.role === 'elder' ? '吃完藥回覆「我吃了」，想看今天的狀況回覆「今天」。' : '回覆「今天」可查看長輩今天的用藥狀況。', me.role === 'elder' ? ['我吃了', '今天'] : ['今天']);
+      await lineReply(ev.replyToken, elderT
+        ? '吃完藥回覆「我吃了」，想看今天的狀況回覆「今天」。\n如何綁定、解除，請傳「說明」。'
+        : '回覆「今天」可查看長輩今天的用藥狀況。\n如何綁定、解除，請傳「說明」。', elderT ? ['我吃了', '今天', '說明'] : ['今天', '說明']);
     }
   }
 }
@@ -482,6 +545,48 @@ async function parsePrescriptionAI(imageB64, mime) {
   return { medications: meds, lines };
 }
 
+// ---------- 管理：新增／改代稱／換存取碼／刪除長輩 ----------
+function elderSummary(T, base) {
+  const k = encodeURIComponent(T.meta.accessKey);
+  return {
+    id: T.meta.id,
+    label: T.meta.label,
+    createdAt: T.meta.createdAt,
+    bindCode: T.meta.bindCode,
+    links: { elder: `${base}/?key=${k}#elder`, family: `${base}/?key=${k}#family` },
+    ready: !!T.store.data?.enc,
+    push: { elder: T.subs.filter((s) => s.role === 'elder').length, family: T.subs.filter((s) => s.role === 'family').length },
+    line: { elder: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'elder').length, family: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'family').length },
+    elderOnline: Date.now() - (T.presence.elderAt || 0) < 60000,
+  };
+}
+const cleanLabel = (v) => String(v || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20);
+function createElder(lbl) {
+  const meta = {
+    id: newElderId(),
+    label: cleanLabel(lbl) || `長輩${elders.length + 1}`,
+    accessKey: randKey(),
+    bindCode: newBindCode(new Set(elders.map((e) => e.bindCode))),
+    createdAt: new Date().toISOString(),
+  };
+  elders.push(meta);
+  saveElders();
+  const T = loadTenant(meta);
+  writeJSON(storeFile(meta.id), T.store);
+  writeJSON(subsFile(meta.id), T.subs);
+  return T;
+}
+function deleteElder(T) {
+  T.streams.forEach((s) => { try { s.end(); } catch (e) {} });
+  tenants.delete(T.meta.id);
+  byKey.delete(T.meta.accessKey);
+  elders = elders.filter((e) => e.id !== T.meta.id);
+  lineUsers = lineUsers.filter((u) => u.elderId !== T.meta.id);
+  saveElders(); saveLine();
+  removeJSON(storeFile(T.meta.id));
+  removeJSON(subsFile(T.meta.id));
+}
+
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
@@ -491,40 +596,87 @@ const readBody = (req) => new Promise((resolve) => {
   req.on('data', (c) => { size += c.length; if (size < 5e6) chunks.push(c); });
   req.on('end', () => resolve(Buffer.concat(chunks)));
 });
+const readJsonBody = async (req) => { const t = (await readBody(req)).toString('utf8'); return t ? JSON.parse(t) : {}; };
 
 function serveStatic(req, res, pathname, url) {
-  // 主畫面圖示的啟動網址：帶正確存取碼來要 manifest 時，start_url 會含存取碼和角色
+  // 主畫面圖示：帶正確存取碼來要 manifest 時，start_url 含存取碼和角色；每位長輩各是一個獨立的 App
   if (pathname === '/manifest.webmanifest') {
     try {
       const m = JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'utf8'));
-      if (url && url.searchParams.get('key') === cfg.accessKey) {
+      const T = url && byKey.get(url.searchParams.get('key') || '');
+      if (T) {
         const role = url.searchParams.get('role') === 'family' ? 'family' : 'elder';
-        m.start_url = `/?key=${encodeURIComponent(cfg.accessKey)}#${role}`;
-        if (role === 'family') m.name = m.short_name = '用藥小幫手家屬版';
+        m.start_url = `/?key=${encodeURIComponent(T.meta.accessKey)}#${role}`;
+        m.id = `/medcare/${T.meta.id}/${role}`;
+        if (role === 'family') m.name = m.short_name = `用藥家屬版－${label(T)}`;
+        else if (tenants.size > 1) m.name = `用藥小幫手－${label(T)}`;
       }
       res.writeHead(200, { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(m));
     } catch (e) { /* 讀不到就照一般檔案處理 */ }
   }
-  let rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
-  const candidates = [path.join(PUBLIC_DIR, rel)];
-  for (const file of candidates) {
-    if (!file.startsWith(PUBLIC_DIR)) continue;
-    if (fs.existsSync(file) && fs.statSync(file).isFile()) {
-      const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' };
-      if (rel === '/sw.js' || rel === '/index.html') headers['Cache-Control'] = 'no-cache';
-      res.writeHead(200, headers);
-      fs.createReadStream(file).pipe(res);
-      return;
-    }
+  if (pathname === '/admin') pathname = '/admin.html';
+  if (pathname === '/share') pathname = '/share.html';
+  const rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
+  const file = path.join(PUBLIC_DIR, rel);
+  if (file.startsWith(PUBLIC_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' };
+    if (rel === '/sw.js' || rel.endsWith('.html')) headers['Cache-Control'] = 'no-cache';
+    if (rel === '/admin.html') { headers['Referrer-Policy'] = 'no-referrer'; headers['X-Robots-Tag'] = 'noindex'; }
+    res.writeHead(200, headers);
+    fs.createReadStream(file).pipe(res);
+    return;
   }
   res.writeHead(404); res.end('Not found');
+}
+
+const baseUrl = (req) => cfg.publicUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+
+async function handleAdmin(req, res, p) {
+  if (!safeEq(req.headers['x-admin-key'], cfg.adminKey)) return send(res, 401, { error: '管理密碼錯誤' });
+  const base = baseUrl(req);
+  if (p === '/api/admin/elders' && req.method === 'GET') {
+    return send(res, 200, { elders: [...tenants.values()].map((T) => elderSummary(T, base)), line: !!(cfg.lineToken && cfg.lineSecret) });
+  }
+  if (p === '/api/admin/elders' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const T = createElder(body.label);
+    console.log(`管理：新增長輩「${label(T)}」`);
+    return send(res, 200, elderSummary(T, base));
+  }
+  const m = p.match(/^\/api\/admin\/elders\/([\w-]+)$/);
+  const T = m && tenants.get(m[1]);
+  if (!T) return send(res, 404, { error: '找不到這位長輩' });
+  if (req.method === 'DELETE') { console.log(`管理：刪除長輩「${label(T)}」`); deleteElder(T); return send(res, 200, { ok: true }); }
+  if (req.method === 'POST') {
+    const body = await readJsonBody(req);
+    if (body.action === 'rename') {
+      const lbl = cleanLabel(body.label);
+      if (!lbl) return send(res, 400, { error: '代稱不能空白' });
+      T.meta.label = lbl; saveElders();
+    } else if (body.action === 'rotateKey') {
+      // 換存取碼：舊連結全部失效，手機要用新連結重新加入主畫面、重新開通知
+      byKey.delete(T.meta.accessKey);
+      T.meta.accessKey = randKey();
+      byKey.set(T.meta.accessKey, T);
+      T.subs = []; writeJSON(subsFile(T.meta.id), T.subs);
+      T.streams.forEach((s) => { try { s.end(); } catch (e) {} });
+      T.streams.clear();
+      saveElders();
+    } else if (body.action === 'newBindCode') {
+      // 換綁定碼：已綁定的 LINE 不受影響，只是舊碼不能再拿來綁定
+      T.meta.bindCode = newBindCode(new Set(elders.map((e) => e.bindCode)));
+      saveElders();
+    } else return send(res, 400, { error: 'unknown action' });
+    return send(res, 200, elderSummary(T, base));
+  }
+  return send(res, 404, { error: 'not found' });
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
-  // 給「定時叫醒」服務用（UptimeRobot 每 5 分鐘＋cron-job.org 每 10 分鐘），不用存取碼、不回傳任何資料
+  // 給「定時叫醒」服務用（UptimeRobot、Better Stack），不用存取碼、不回傳任何資料
   if (p === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end('ok'); }
   if (!p.startsWith('/api/')) return serveStatic(req, res, p, url);
 
@@ -532,74 +684,76 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/line/webhook' && req.method === 'POST') {
     const raw = await readBody(req);
     const sig = crypto.createHmac('sha256', cfg.lineSecret || '').update(raw).digest('base64');
-    if (!cfg.lineSecret || sig !== req.headers['x-line-signature']) { res.writeHead(401); return res.end(); }
+    if (!cfg.lineSecret || !safeEq(sig, req.headers['x-line-signature'])) { res.writeHead(401); return res.end(); }
     res.writeHead(200); res.end();
     try { await handleLine(JSON.parse(raw.toString('utf8')).events); } catch (e) { console.warn('LINE webhook 錯誤', e.message); }
     return;
   }
 
-  const key = req.headers['x-medcare-key'] || url.searchParams.get('key');
-  if (key !== cfg.accessKey) return send(res, 401, { error: '存取碼錯誤，請用伺服器啟動時印出的連結開啟' });
-
   try {
+    if (p.startsWith('/api/admin/')) return await handleAdmin(req, res, p);
+
+    const T = byKey.get(String(req.headers['x-medcare-key'] || url.searchParams.get('key') || ''));
+    if (!T) return send(res, 401, { error: '存取碼錯誤，請用家人給的完整連結開啟' });
+
     if (p === '/api/ping') return send(res, 200, { ok: true });
-    if (p === '/api/data' && req.method === 'GET') return send(res, 200, store);
+    if (p === '/api/data' && req.method === 'GET') return send(res, 200, T.store);
     if (p === '/api/data' && req.method === 'PUT') {
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
-      if (body.rev !== store.rev) return send(res, 409, store);
+      const body = await readJsonBody(req);
+      if (body.rev !== T.store.rev) return send(res, 409, T.store);
       const clean = sanitizeWire(body.data);
       if (!clean) return send(res, 400, { error: '只接受加密過的資料，請重新整理 App' });
-      const prev = store.data;
-      store = { rev: store.rev + 1, data: clean };
-      writeJSON('store.json', store);
-      send(res, 200, { rev: store.rev });
-      broadcast('data', store);
-      if (prev) onClientChange(prev, store.data);
+      const prev = T.store.data;
+      T.store = { rev: T.store.rev + 1, data: clean };
+      writeJSON(storeFile(T.meta.id), T.store);
+      send(res, 200, { rev: T.store.rev });
+      broadcast(T, 'data', T.store);
+      if (prev) onClientChange(T, prev, T.store.data);
       return;
     }
     if (p === '/api/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       res.write('retry: 3000\n\n');
-      streams.add(res);
-      sse(res, 'data', store);
-      sse(res, 'presence', presence);
-      req.on('close', () => streams.delete(res));
+      T.streams.add(res);
+      sse(res, 'data', T.store);
+      sse(res, 'presence', T.presence);
+      req.on('close', () => T.streams.delete(res));
       return;
     }
     if (p === '/api/heartbeat' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      presence = { elderAt: Date.now(), hw: body.hw || 'off' };
-      broadcast('presence', presence);
+      const body = await readJsonBody(req);
+      T.presence = { elderAt: Date.now(), hw: body.hw || 'off' };
+      broadcast(T, 'presence', T.presence);
       return send(res, 200, { ok: true });
     }
     if (p === '/api/push/key') return send(res, 200, { enabled: !!webpush, publicKey: vapid?.publicKey || '' });
     if (p === '/api/push/subscribe' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const body = await readJsonBody(req);
       if (!body.subscription?.endpoint || !['elder', 'family'].includes(body.role)) return send(res, 400, { error: 'bad request' });
-      subs = [...subs.filter((s) => s.subscription.endpoint !== body.subscription.endpoint), { role: body.role, subscription: body.subscription, device: body.device || '', at: new Date().toISOString() }];
-      writeJSON('subs.json', subs);
+      T.subs = [...T.subs.filter((s) => s.subscription.endpoint !== body.subscription.endpoint), { role: body.role, subscription: body.subscription, device: String(body.device || '').slice(0, 160), at: new Date().toISOString() }];
+      writeJSON(subsFile(T.meta.id), T.subs);
       return send(res, 200, { ok: true });
     }
     if (p === '/api/push/test' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
-      const n = await pushTo(body.role, { title: '測試通知', body: '看到這則通知，代表手機通知已開啟成功。', kind: 'info', tag: 'test' });
+      const body = await readJsonBody(req);
+      const n = await pushTo(T, body.role === 'family' ? 'family' : 'elder', { title: '測試通知', body: '看到這則通知，代表手機通知已開啟成功。', kind: 'info', tag: 'test' });
       return send(res, 200, { sent: n });
     }
     if (p === '/api/taken' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
-      const pending = body.callId ? (store.data?.calls || []).find((c) => c.id === body.callId && !c.ack) : null;
-      if (pending) { ackCall(pending.id, false); }
-      const ok = slotOf(body.slot) ? markTaken(body.slot, body.source || 'notification') : false;
+      const body = await readJsonBody(req);
+      const pending = body.callId ? (T.store.data?.calls || []).find((c) => c.id === body.callId && !c.ack) : null;
+      if (pending) { ackCall(T, pending.id, false); }
+      const ok = slotOf(body.slot) ? markTaken(T, body.slot, body.source || 'notification') : false;
       return send(res, 200, { ok });
     }
     if (p === '/api/ack' && req.method === 'POST') {
-      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      const c = ackCall(body.callId || null, false);
+      const body = await readJsonBody(req);
+      const c = ackCall(T, body.callId || null, false);
       return send(res, 200, { ok: !!c });
     }
     if (p === '/api/prescription/parse' && req.method === 'POST') {
       if (!cfg.geminiKey) return send(res, 503, { error: '伺服器未設定 GEMINI_API_KEY' });
-      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const body = await readJsonBody(req);
       if (!body.image) return send(res, 400, { error: '沒有照片' });
       try {
         const out = await parsePrescriptionAI(body.image, body.mime || 'image/jpeg');
@@ -611,11 +765,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/info') {
       return send(res, 200, {
-        bindCode: cfg.bindCode,
+        bindCode: T.meta.bindCode,
+        label: label(T),
         publicUrl: cfg.publicUrl,
-        e2e: !!store.data?.enc,
-        push: { enabled: !!webpush, elder: subs.filter((s) => s.role === 'elder').length, family: subs.filter((s) => s.role === 'family').length },
-        line: { enabled: !!(cfg.lineToken && cfg.lineSecret), elder: lineUsers.filter((u) => u.role === 'elder').length, family: lineUsers.filter((u) => u.role === 'family').length },
+        e2e: !!T.store.data?.enc,
+        push: { enabled: !!webpush, elder: T.subs.filter((s) => s.role === 'elder').length, family: T.subs.filter((s) => s.role === 'family').length },
+        line: { enabled: !!(cfg.lineToken && cfg.lineSecret), elder: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'elder').length, family: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'family').length },
       });
     }
     return send(res, 404, { error: 'not found' });
@@ -627,21 +782,17 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(cfg.port, () => {
   const base = cfg.publicUrl || `http://localhost:${cfg.port}`;
-  console.log('\n用藥小幫手伺服器已啟動');
-  console.log(`  長輩版：${base}/?key=${cfg.accessKey}#elder`);
-  console.log(`  家屬版：${base}/?key=${cfg.accessKey}#family`);
+  console.log('\n用藥小幫手伺服器已啟動（多位長輩版）');
+  console.log(`  管理頁（新增長輩、取得連結與綁定碼；只給自己用）：${base}/admin?admin=${encodeURIComponent(cfg.adminKey)}`);
+  console.log(`  目前照顧 ${tenants.size} 位長輩：${[...tenants.values()].map((T) => `${label(T)}（綁定碼 ${T.meta.bindCode}）`).join('、')}`);
   const onCloud = !!cfg.publicUrl && !/localhost|127\.0\.0\.1/.test(cfg.publicUrl) && !/trycloudflare/.test(cfg.publicUrl);
-  console.log(onCloud
-    ? `  藥盒電腦（接 Arduino 的那台電腦用 Chrome 開一次）：${base}/?key=${cfg.accessKey}&hw=1#elder`
-    : `  藥盒電腦（接 Arduino 的這台電腦用）：http://localhost:${cfg.port}/?key=${cfg.accessKey}#elder`);
-  if (onCloud) console.log(`  叫醒網址（給 UptimeRobot 每 5 分鐘＋cron-job.org 每 10 分鐘）：${base}/healthz`);
+  if (onCloud) console.log(`  叫醒網址（給 UptimeRobot、Better Stack）：${base}/healthz`);
   console.log(`  資料保存：${storage.enabled ? 'Upstash 雲端備份（重開不會遺失）' : process.env.RENDER ? '⚠ 只存在 Render 暫存空間，重開會清空（建議設定 UPSTASH_REDIS_REST_URL／TOKEN）' : '本機 data/ 資料夾'}`);
-  if (process.env.RENDER && !storage.enabled && !process.env.MEDCARE_ACCESS_KEY) console.log('  ⚠ 沒設定 MEDCARE_ACCESS_KEY：Render 重開後存取碼會變，手機要重新加入主畫面');
-  if (process.env.RENDER && !storage.enabled && !process.env.VAPID_PRIVATE_KEY) console.log('  ⚠ 沒設定 VAPID 金鑰：Render 重開後長輩手機要重新開通知');
   console.log(`  手機推播：${webpush ? '已啟用' : '未啟用（請 npm install）'}`);
-  console.log(`  處方箋 AI 辨識：${cfg.geminiKey ? `已啟用（${cfg.geminiModel}）` : '未啟用（選配，設定 GEMINI_API_KEY；沒設定時用手機本機辨識）'}`);
-  if (cfg.lineToken && cfg.lineSecret) console.log(`  LINE：已設定，Webhook 網址 ${base}/api/line/webhook，綁定碼 ${cfg.bindCode}`);
-  if (!cfg.publicUrl) console.log('\n  手機要收推播需 https：另開終端機執行 cloudflared tunnel --url http://localhost:' + cfg.port + '\n  再用它給的 https 網址取代上面的 http://localhost:' + cfg.port + '\n');
+  console.log(`  處方箋 AI 辨識：${cfg.geminiKey ? `已啟用（${cfg.geminiModel}）` : '未啟用（選配；沒設定時用手機本機辨識）'}`);
+  if (cfg.lineToken && cfg.lineSecret) console.log(`  LINE：已設定（只發漏服通知），Webhook 網址 ${base}/api/line/webhook`);
+  if (!cfg.publicUrl) console.log('\n  手機要收推播需 https：另開終端機執行 cloudflared tunnel --url http://localhost:' + cfg.port + '\n');
 });
-setInterval(() => { tick().catch((e) => console.warn('排程錯誤', e.message)); }, cfg.tickMs);
-setTimeout(() => tick().catch(() => {}), 1000);
+const tickAll = () => tenants.forEach((T) => { tick(T).catch((e) => console.warn('排程錯誤', label(T), e.message)); });
+setInterval(tickAll, cfg.tickMs);
+setTimeout(tickAll, 1000);

@@ -45,8 +45,11 @@ const SLOTS = [
   { key: 'morning', label: '早上', short: '早', card: 'bg-amber-50 border-amber-300', text: 'text-amber-700', solid: 'bg-amber-500' },
   { key: 'noon', label: '中午', short: '中', card: 'bg-sky-50 border-sky-300', text: 'text-sky-700', solid: 'bg-sky-500' },
   { key: 'evening', label: '晚上', short: '晚', card: 'bg-indigo-50 border-indigo-300', text: 'text-indigo-700', solid: 'bg-indigo-500' },
+  { key: 'bedtime', label: '睡前', short: '睡', card: 'bg-violet-50 border-violet-300', text: 'text-violet-700', solid: 'bg-violet-500' },
 ];
-const DEFAULT_SLOT_TIMES = { morning: '08:00', noon: '12:30', evening: '18:30' };
+const DEFAULT_SLOT_TIMES = { morning: '08:00', noon: '12:30', evening: '18:30', bedtime: '21:30' };
+// Arduino 藥盒：早、中、晚、睡前各一顆燈（睡前 D12）
+const hwSlot = (k) => k;
 const MEAL_OPTIONS = ['飯後', '飯前', '隨餐', '睡前', '不限'];
 const CALL_PRESETS = ['該吃藥囉！', '記得配一杯溫開水', '記得量血壓', '有空打電話給我'];
 const STORAGE_KEY = 'medcare-data-v1';
@@ -214,7 +217,7 @@ const seedLogs = () => {
     d.setDate(d.getDate() - i);
     const k = dateKey(d);
     logs[k] = {};
-    SLOTS.forEach((s, j) => {
+    SLOTS.filter((s) => s.key !== 'bedtime').forEach((s, j) => {
       const miss = (i + j) % 5 === 0;
       const t = new Date(d);
       const [h, m] = DEFAULT_SLOT_TIMES[s.key].split(':').map(Number);
@@ -261,8 +264,10 @@ const setPresence = (p) => { lastPresence = p; emit('presence', p); };
 channel?.addEventListener('message', (e) => { if (e.data?.type === 'heartbeat') setPresence({ elderAt: e.data.at, hw: e.data.hw }); });
 
 // 存取碼：伺服器印出的連結帶有 ?key=…，第一次開啟後記在手機上
+let PREV_KEY = '';   // 這次打開之前，手機記得的存取碼（判斷舊資料是不是同一位長輩的）
 const ACCESS_KEY = (() => {
   try {
+    PREV_KEY = localStorage.getItem('medcare-key') || '';
     const u = new URL(window.location.href);
     const k = u.searchParams.get('key');
     if (k) {
@@ -274,6 +279,14 @@ const ACCESS_KEY = (() => {
   } catch (e) { return ''; }
 })();
 const api = (p, opts = {}) => fetch(p, { ...opts, headers: { 'Content-Type': 'application/json', 'x-medcare-key': ACCESS_KEY, ...(opts.headers || {}) } });
+// 多位長輩：同一支手機可能裝了好幾位長輩的 App（同一個網域），手機上的資料依長輩分開存
+const NS = ACCESS_KEY ? ACCESS_KEY.slice(0, 8) : '';
+const nsKey = (k) => (NS ? `${k}:${NS}` : k);
+const DATA_KEY = nsKey(STORAGE_KEY);
+// 升級前的舊資料沒有分長輩存；只有確定是同一位長輩（上次用的也是這個存取碼）才沿用
+const LEGACY_OK = !!NS && PREV_KEY === ACCESS_KEY;
+const lsGet = (k) => { try { return localStorage.getItem(nsKey(k)) ?? (LEGACY_OK ? localStorage.getItem(k) : null); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(nsKey(k), v); } catch (e) {} };
 
 // ---------- 端對端加密（伺服器模式） ----------
 // 藥名、劑量、庫存、備註、長輩稱呼、家屬密碼、家人提醒的內容 → 在手機上用「家庭密碼」加密後才上傳，
@@ -335,7 +348,7 @@ const tryUnlock = async (pass, e2e) => {
     const key = await deriveKey(pass, e2e.salt);
     if ((await openWith(key, e2e.check)) !== E2E_CHECK) return false;
     E2E.key = key; E2E.salt = e2e.salt;
-    await idb.set('key', { salt: e2e.salt, key });
+    await idb.set(nsKey('key'), { salt: e2e.salt, key });
     return true;
   } catch (e) { return false; }
 };
@@ -343,14 +356,15 @@ const newE2E = async (pass) => {
   const salt = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
   const key = await deriveKey(pass, salt);
   E2E.key = key; E2E.salt = salt;
-  await idb.set('key', { salt, key });
+  await idb.set(nsKey('key'), { salt, key });
   return { v: 1, salt, iter: E2E_ITER, check: await sealWith(key, E2E_CHECK) };
 };
 const loadSavedKey = async (e2e) => {
-  const saved = await idb.get('key');
+  const saved = (await idb.get(nsKey('key'))) || (NS ? await idb.get('key') : undefined);
   if (!saved || saved.salt !== e2e.salt) return false;
   try { if ((await openWith(saved.key, e2e.check)) !== E2E_CHECK) return false; } catch (e) { return false; }
   E2E.key = saved.key; E2E.salt = saved.salt;
+  idb.set(nsKey('key'), saved);
   return true;
 };
 
@@ -410,7 +424,7 @@ const saveNotifyCache = (d) => {
       const meds = medsForSlot(d.meds || [], s.key, day);
       return [s.key, { text: meds.map((m) => `${m.name} ${m.dose || ''}`.trim()).join('、'), water: meds.some((m) => m.withWater) }];
     }));
-    idb.set('notify', { elderName: d.settings?.elderName || '', slots, day });
+    idb.set(nsKey('notify'), { elderName: d.settings?.elderName || '', slots, day });
   } catch (e) {}
 };
 
@@ -421,11 +435,11 @@ const normalize = (parsed) => {
 
 const loadData = () => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(DATA_KEY) || (LEGACY_OK ? localStorage.getItem(STORAGE_KEY) : null);
     if (raw) return normalize(JSON.parse(raw));
   } catch (e) {}
   const fresh = defaultData();
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh)); } catch (e) {}
+  try { localStorage.setItem(DATA_KEY, JSON.stringify(fresh)); } catch (e) {}
   return fresh;
 };
 
@@ -443,7 +457,7 @@ function useSharedData() {
   const apply = useCallback((d) => {
     dataRef.current = d;
     setData(d);
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) {}
+    try { localStorage.setItem(DATA_KEY, JSON.stringify(d)); } catch (e) {}
     if (modeRef.current === 'server' || E2E.key) saveNotifyCache(d);
   }, []);
 
@@ -531,7 +545,7 @@ function useSharedData() {
   useEffect(() => {
     const onMsg = (e) => { if (modeRef.current === 'local' && e.data?.type === 'data') { dataRef.current = e.data.data; setData(e.data.data); } };
     const onStorage = (e) => {
-      if (modeRef.current === 'local' && e.key === STORAGE_KEY && e.newValue) {
+      if (modeRef.current === 'local' && e.key === DATA_KEY && e.newValue) {
         try { const d = JSON.parse(e.newValue); dataRef.current = d; setData(d); } catch (err) {}
       }
     };
@@ -615,7 +629,7 @@ function usePush(role, serverMode) {
     const reg = await registerSW();
     const sub = await reg?.pushManager.getSubscription();
     let flag = null;
-    try { flag = localStorage.getItem('medcare-push-' + role); } catch (e) {}
+    flag = lsGet('medcare-push-' + role);
     // 每次打開 App 都把訂閱再登記一次：伺服器重開、資料清空後，通知也會自動恢復
     if (sub && flag) {
       try { await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) }); } catch (e) {}
@@ -636,7 +650,7 @@ function usePush(role, serverMode) {
       let sub = await reg.pushManager.getSubscription();
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(publicKey) });
       await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) });
-      try { localStorage.setItem('medcare-push-' + role, '1'); } catch (e) {}
+      lsSet('medcare-push-' + role, '1');
       setStatus('on');
       return true;
     } catch (e) {
@@ -744,6 +758,7 @@ const StatusBadge = ({ status, big = false }) => {
     upcoming: ['尚未到', 'bg-gray-100 text-gray-500'],
     untracked: ['未紀錄', 'bg-gray-100 text-gray-400'],
     none: ['無藥', 'bg-white text-gray-300'],
+    before: ['—', 'bg-white text-gray-300'],   // 開始記錄（安裝／清除紀錄）之前，不算
   };
   const [label, cls] = map[status] || map.upcoming;
   return <span className={`inline-block rounded-full font-bold ${big ? 'px-4 py-1 text-lg' : 'px-2.5 py-0.5 text-sm'} ${cls}`}>{label}</span>;
@@ -755,13 +770,16 @@ const slotStatus = (data, slotKey, day = dateKey(), now = new Date()) => {
   const rec = data.logs?.[day]?.[slotKey];
   if (rec?.status === 'taken') return 'taken';
   if (rec?.status === 'missed') return 'missed';
+  // 開始記錄（安裝或清除紀錄）之前的日子不算
+  const since = data.recordsFrom || (data.installedAt ? dateKey(new Date(data.installedAt)) : '');
+  if (since && day < since) return 'before';
   if (day < dateKey(now)) return 'untracked';
   if (day > dateKey(now)) return 'upcoming';
   const due = toMin(data.settings.slots[slotKey]);
   if (nowMin(now) < due) return 'upcoming';
   // 安裝 App 之前就過了的時段不算
   const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
-  if (data.installedAt && dueAt.getTime() < new Date(data.installedAt).getTime() - 60000) return 'untracked';
+  if (data.installedAt && dueAt.getTime() < new Date(data.installedAt).getTime() - 60000) return 'before';
   return 'due';
 };
 
@@ -1001,7 +1019,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
       meds: consumeStock(d.meds, slotKey, k),     // 有記數量的藥自動扣掉這次吃的量
       events: addEvent(d.events, { type: 'taken', slot: slotKey, source }),
     }));
-    hwRef.current?.(`TAKEN,${slotKey}`);
+    hwRef.current?.(`TAKEN,${hwSlot(slotKey)}`);
     setAlarm((a) => (a && a.slot === slotKey ? null : a));
     triggerAudio('好的，已經幫您記錄了。', 1);
   }, [update]);
@@ -1116,7 +1134,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
           logs: { ...dd.logs, [k]: { ...(dd.logs[k] || {}), [s.key]: { status: 'missed', at: t.toISOString() } } },
           events: addEvent(dd.events, { type: 'missed', slot: s.key }),
         }));
-        hwRef.current?.(`MISSED,${s.key}`);
+        hwRef.current?.(`MISSED,${hwSlot(s.key)}`);
         setAlarm((a) => (a && a.slot === s.key && a.kind !== 'call' ? null : a));
         missedNow.push(s.label);
         continue;
@@ -1134,7 +1152,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
         }
         setAlarm({ kind: late ? 'late' : 'dose', slot: s.key, count: st.count });
         if (!serverRef.current) pushNotification('吃藥時間到了', `${s.label}的藥：${medsForSlot(d.meds, s.key).map((m) => m.name).join('、')}`);
-        hwRef.current?.(`${late ? 'LATE' : 'REMIND'},${s.key}`);
+        hwRef.current?.(`${late ? 'LATE' : 'REMIND'},${hwSlot(s.key)}`);
         break;
       }
     }
@@ -1177,11 +1195,11 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
       if (before === after) return;
       if (after === 'taken') {
         setAlarm((a) => (a && a.slot === s.key && a.kind !== 'call' ? null : a));
-        if (today[s.key].source !== 'app' && today[s.key].source !== 'arduino' && today[s.key].source !== 'pillbox') hwRef.current?.(`TAKEN,${s.key}`);
+        if (today[s.key].source !== 'app' && today[s.key].source !== 'arduino' && today[s.key].source !== 'pillbox') hwRef.current?.(`TAKEN,${hwSlot(s.key)}`);
       }
       if (after === 'missed' && serverRef.current) {
         setAlarm((a) => (a && a.slot === s.key && a.kind !== 'call' ? null : a));
-        hwRef.current?.(`MISSED,${s.key}`);
+        hwRef.current?.(`MISSED,${hwSlot(s.key)}`);
         missed.push(s.label);
       }
     });
@@ -1420,10 +1438,10 @@ const FREQ_INFO = {
   QD: { slots: ['morning'], label: '一天一次' },
   QAM: { slots: ['morning'], label: '每天早上' },
   QN: { slots: ['evening'], label: '每天晚上' },
-  HS: { slots: ['evening'], label: '睡前', meal: '睡前' },
+  HS: { slots: ['bedtime'], label: '睡前', meal: '睡前' },
   BID: { slots: ['morning', 'evening'], label: '一天兩次' },
   TID: { slots: ['morning', 'noon', 'evening'], label: '一天三次' },
-  QID: { slots: ['morning', 'noon', 'evening'], label: '一天四次', warn: '一天四次：App 只有早中晚三個時段，第四次（通常是睡前）請另外留意' },
+  QID: { slots: ['morning', 'noon', 'evening', 'bedtime'], label: '一天四次（早、中、晚、睡前）' },
   QOD: { slots: ['morning'], label: '隔天一次', warn: '隔天吃一次：App 目前會每天提醒，請改成正確的日子或另外留意' },
   QW: { slots: [], label: '每週一次', warn: '每週一次：App 目前無法每週提醒，請另外記錄' },
   PRN: { slots: [], label: '需要時使用', warn: '需要時才吃（PRN）：預設不設定定時提醒' },
@@ -1608,7 +1626,8 @@ const toRxDraft = (it) => {
     confirmed: false,
     name: String(it.name || '').trim(),
     dose: it.dose || '',
-    slots: info ? [...info.slots] : [],
+    // 「三餐飯後及睡前」這類寫法：次數照原文，另外加上睡前
+    slots: info ? [...new Set([...info.slots, ...(it.freq !== 'QID' && /\bHS\b|睡前/i.test(it.useEv || '') ? ['bedtime'] : [])])] : [],
     meal: MEAL_OPTIONS.includes(meal) ? meal : '',
     days: Number(it.days) || 0,
     freqLabel: info?.label || '',
@@ -1832,7 +1851,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose }) => {
                   </select>
                   <label className="flex items-center gap-1 text-sm text-gray-600"><input className={input} type="number" min="0" value={d.days || ''} onChange={(e) => upd(d.key, { days: Math.max(0, Number(e.target.value) || 0) })} placeholder="天數" aria-label="天數" />天</label>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-2">
                   {SLOTS.map((s) => (
                     <button key={s.key} onClick={() => toggleSlot(d, s.key)} className={`py-2 rounded-xl font-bold border-2 text-sm ${d.slots.includes(s.key) ? `${s.solid} text-white border-transparent` : 'bg-white text-gray-500 border-gray-200'}`}>{s.label}</button>
                   ))}
@@ -1896,7 +1915,7 @@ const MedEditor = ({ med, onSave, onClose }) => {
         </div>
         <div>
           <span className="font-bold text-gray-700">服用時段 *</span>
-          <div className="grid grid-cols-3 gap-2 mt-1">
+          <div className="grid grid-cols-4 gap-2 mt-1">
             {SLOTS.map((s) => (
               <button key={s.key} onClick={() => toggleSlot(s.key)} className={`py-2.5 rounded-xl font-bold border-2 ${m.slots.includes(s.key) ? `${s.solid} text-white border-transparent` : 'bg-white text-gray-500 border-gray-200'}`}>{s.label}</button>
             ))}
@@ -2109,7 +2128,24 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   };
 
   const resetToday = () => update((d) => { const logs = { ...d.logs }; delete logs[today]; return { ...d, logs }; });
-  const clearDemo = () => update((d) => ({ ...d, logs: {}, events: [], calls: [], demo: false }));
+  // 測試：把中午設為現在。提醒是送到「長輩的手機」，所以要告訴家屬會不會響、為什麼不響
+  const demoNoonNow = async () => {
+    const d = new Date();
+    if (!medsForSlot(data.meds, 'noon').length) { showToast('中午沒有排藥，所以不會提醒。請先到「藥品」頁把一種藥勾選「中午」'); return; }
+    setSlotTime('noon', `${pad(d.getHours())}:${pad(d.getMinutes())}`);
+    resetToday();
+    if (!serverMode) { showToast('中午時段已設為現在：長輩端畫面 10 秒內就會響'); return; }
+    let n = info?.push?.elder;
+    try { n = (await (await api('/api/info')).json()).push.elder; } catch (e) {}
+    showToast(n ? `中午時段已設為現在：${n} 支長輩手機 1 分鐘內會收到提醒（家屬手機不會響）` : '中午時段已設為現在，但長輩的手機還沒開啟通知，所以不會響。請先在長輩手機打開 App 並按「開啟手機通知」');
+  };
+  // 清除服藥紀錄：從現在重新開始記錄（現在之前的時段不會再被判定漏服、也不會再通知家人）
+  const clearRecords = () => {
+    if (!window.confirm('確定要清除所有服藥紀錄嗎？\n清除後無法復原，會從現在開始重新記錄。\n（藥品清單和設定不會被清除）')) return;
+    update((d) => ({ ...d, logs: {}, events: [], calls: [], demo: false, installedAt: new Date().toISOString(), recordsFrom: dateKey() }));
+    showToast('已清除服藥紀錄');
+  };
+  const clearDemo = clearRecords;
 
   const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
   const lastCall = (data.calls || [])[0];
@@ -2156,7 +2192,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
           <>
             {serverMode && push.status !== 'on' && <PushCard push={push} role="family" />}
             <RefillPanel items={refillItems} onRefillMed={(id) => setRefilling(data.meds.find((m) => m.id === id))} onPillboxDone={pillboxDone} compact />
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               {SLOTS.map((s) => {
                 const st = slotStatus(data, s.key);
                 const rec = data.logs?.[today]?.[s.key];
@@ -2221,7 +2257,10 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
             <div className={card}>
               <div className="flex justify-between items-center mb-3">
                 <h2 className="text-lg font-black text-gray-800">最近 7 天用藥紀錄</h2>
-                <button onClick={exportCSV} className="text-sm font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-lg">匯出 CSV</button>
+                <div className="flex gap-2">
+                  <button onClick={exportCSV} className="text-sm font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-lg">匯出 CSV</button>
+                  <button onClick={clearRecords} className="text-sm font-bold text-red-600 bg-red-50 px-3 py-1.5 rounded-lg">清除紀錄</button>
+                </div>
               </div>
               {data.demo && <p className="text-xs text-amber-600 mb-2">目前顯示的是範例紀錄，可到「設定」清除。</p>}
               <div className="overflow-x-auto">
@@ -2347,7 +2386,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
 
             <div className={`${card} space-y-4`}>
               <h2 className="text-lg font-black text-gray-800">提醒時間</h2>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 {SLOTS.map((s) => (
                   <label key={s.key} className="block"><span className={`font-bold ${s.text}`}>{s.label}</span>
                     <input type="time" value={data.settings.slots[s.key]} onChange={(e) => setSlotTime(s.key, e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" />
@@ -2384,7 +2423,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                           <div>已綁定：長輩 <b>{info.line.elder}</b> 人、家屬 <b>{info.line.family}</b> 人</div>
                           <div>綁定方式：加官方帳號好友後傳送</div>
                           <div className="font-mono bg-white rounded-lg px-3 py-2">綁定長輩 {info.bindCode}<br />綁定家屬 {info.bindCode}</div>
-                          <div className="text-xs text-gray-500">長輩在 LINE 回覆「我吃了」會直接記錄；回覆「今天」可查今天狀況。</div>
+                          <div className="text-xs text-gray-500">LINE 只發「漏服通知」給家屬；每日提醒走手機通知。長輩在 LINE 回覆「我吃了」會直接記錄；回覆「今天」可查今天狀況。</div>
                         </div>
                       )}
                     </div>
@@ -2413,11 +2452,11 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
 
             <div className={`${card} space-y-2`}>
               <h2 className="text-lg font-black text-gray-800">展示／測試</h2>
-              <p className="text-sm text-gray-500">想馬上看到提醒：把某個時段時間改成現在時間，長輩端 10 秒內就會響。</p>
+              <p className="text-sm text-gray-500">想馬上看到提醒：把某個時段時間改成現在時間。提醒會出現在<b>長輩的手機</b>（雲端版約 1 分鐘內；長輩手機要先開啟通知），家屬手機只會收到「還沒吃」和「漏服」通知。</p>
               <div className="flex flex-wrap gap-2">
-                <button onClick={() => { const d = new Date(); setSlotTime('noon', `${pad(d.getHours())}:${pad(d.getMinutes())}`); resetToday(); showToast('中午時段已設為現在，並清空今日紀錄'); }} className="px-4 py-2 rounded-xl bg-blue-50 text-blue-700 font-bold text-sm">把「中午」設為現在</button>
-                <button onClick={resetToday} className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm">重設今日紀錄</button>
-                <button onClick={clearDemo} className="px-4 py-2 rounded-xl bg-red-50 text-red-600 font-bold text-sm">清除所有紀錄與範例</button>
+                <button onClick={demoNoonNow} className="px-4 py-2 rounded-xl bg-blue-50 text-blue-700 font-bold text-sm">把「中午」設為現在</button>
+                <button onClick={() => { resetToday(); showToast('已清空今天的紀錄，今天還沒到的時段會重新提醒'); }} className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm">重設今日紀錄</button>
+                <button onClick={clearDemo} className="px-4 py-2 rounded-xl bg-red-50 text-red-600 font-bold text-sm">清除所有服藥紀錄</button>
               </div>
             </div>
           </>
@@ -2550,7 +2589,7 @@ export default function App() {
     if (typeof window === 'undefined') return 'elder';
     if (window.location.hash === '#family') return 'family';
     if (window.location.hash === '#elder') return 'elder';
-    try { return localStorage.getItem('medcare-role') === 'family' ? 'family' : 'elder'; } catch (e) { return 'elder'; }
+    return lsGet('medcare-role') === 'family' ? 'family' : 'elder';
   })();
   const [mode, setMode] = useState(initial);
   const [authed, setAuthed] = useState(false);
@@ -2567,7 +2606,7 @@ export default function App() {
 
   const go = (m) => {
     setMode(m);
-    try { localStorage.setItem('medcare-role', m); } catch (e) {}
+    lsSet('medcare-role', m);
     try { window.history.replaceState(null, '', m === 'family' ? '#family' : '#elder'); } catch (e) {}
   };
 

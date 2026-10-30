@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>用藥小幫手管理頁</title>
+<link rel="icon" href="icon-192.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root {
+    --bg: #f1f5f9; --card: #ffffff; --ink: #0f172a; --muted: #64748b; --line: #e2e8f0;
+    --blue: #2563eb; --blue-soft: #eff6ff; --green: #15803d; --green-soft: #f0fdf4;
+    --amber: #92400e; --amber-soft: #fffbeb; --red: #b91c1c; --red-soft: #fef2f2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1220; --card: #111a2e; --ink: #e2e8f0; --muted: #94a3b8; --line: #23304a;
+      --blue: #60a5fa; --blue-soft: #13233f; --green: #4ade80; --green-soft: #0f2a1c;
+      --amber: #fbbf24; --amber-soft: #2a2110; --red: #f87171; --red-soft: #2c1414;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, "PingFang TC", "Microsoft JhengHei", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 24px; margin: 0; }
+  .sub { color: var(--muted); font-size: 14px; margin: 4px 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-bottom: 14px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input { font: inherit; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); min-width: 0; }
+  input:focus { outline: 2px solid var(--blue); outline-offset: 1px; }
+  button { font: inherit; font-size: 14px; font-weight: 700; border: 0; border-radius: 10px; padding: 9px 14px; cursor: pointer; background: var(--blue-soft); color: var(--blue); }
+  button.primary { background: var(--blue); color: #fff; }
+  button.danger { background: var(--red-soft); color: var(--red); }
+  button:disabled { opacity: .5; cursor: default; }
+  .elder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .elder-name { font-size: 20px; font-weight: 800; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 12px; }
+  .chip { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--bg); color: var(--muted); }
+  .chip.ok { background: var(--green-soft); color: var(--green); }
+  .chip.warn { background: var(--amber-soft); color: var(--amber); }
+  .label { font-size: 13px; color: var(--muted); font-weight: 700; margin: 12px 0 4px; }
+  .code { font: 700 20px ui-monospace, Menlo, monospace; letter-spacing: 2px; }
+  .link { display: flex; gap: 8px; }
+  .link input { flex: 1; font: 13px ui-monospace, Menlo, monospace; }
+  .qr { display: none; justify-content: center; padding: 12px; background: #fff; border-radius: 12px; margin-top: 8px; }
+  .qr.show { display: flex; }
+  details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 700; }
+  .actions { display: grid; gap: 10px; margin-top: 10px; }
+  .actions p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .note { background: var(--amber-soft); color: var(--amber); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+  .err { background: var(--red-soft); color: var(--red); border-radius: 12px; padding: 10px 12px; font-weight: 700; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-weight: 700; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  @media (max-width: 520px) { .elder-head { flex-direction: column; } .link { flex-direction: column; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>用藥小幫手管理頁</h1>
+  <p class="sub">新增長輩、取得每位長輩的連結與 LINE 綁定碼。這一頁只給管理者自己用，網址不要分享。</p>
+
+  <div id="login" class="card" hidden>
+    <div class="label">管理密碼</div>
+    <div class="row"><input id="adminKey" type="password" placeholder="Render Logs 裡管理頁網址 admin= 後面那串" style="flex:1"><button class="primary" id="loginBtn">登入</button></div>
+  </div>
+
+  <div id="app" hidden>
+    <div class="card">
+      <div class="label" style="margin-top:0">新增長輩</div>
+      <div class="row">
+        <input id="newLabel" maxlength="20" placeholder="代稱，例如：A家外公" style="flex:1">
+        <button class="primary" id="addBtn">新增</button>
+      </div>
+      <p class="sub" style="margin:8px 0 0">代稱會出現在家屬的通知和 LINE 漏服通知，請用代稱、不要用全名。藥名等資料由各家用自己的家庭密碼加密，連管理者也看不到。</p>
+    </div>
+    <div id="lineNote"></div>
+    <div id="list"></div>
+  </div>
+  <div id="error"></div>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const toast = (t) => { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 1800); };
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const store = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: (k) => { try { localStorage.removeItem(k); } catch (e) {} } };
+
+  // 網址帶 ?admin=… 時記在這台電腦，並從網址列移除
+  const u = new URL(location.href);
+  if (u.searchParams.get('admin')) { store.set('medcare-admin', u.searchParams.get('admin')); u.searchParams.delete('admin'); history.replaceState(null, '', u.pathname + u.search); }
+  let KEY = store.get('medcare-admin') || '';
+
+  const api = async (path, opts = {}) => {
+    const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', 'x-admin-key': KEY } });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { store.del('medcare-admin'); KEY = ''; showLogin('管理密碼不正確'); throw new Error('401'); }
+    if (!r.ok) throw new Error(j.error || r.status);
+    return j;
+  };
+  const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`已複製${what}`); } catch (e) { prompt('請手動複製：', text); } };
+
+  function showLogin(msg) {
+    $('app').hidden = true; $('login').hidden = false;
+    $('error').innerHTML = msg ? `<div class="err">${esc(msg)}</div>` : '';
+  }
+  $('loginBtn').onclick = () => { KEY = $('adminKey').value.trim(); if (!KEY) return; store.set('medcare-admin', KEY); load(); };
+  $('adminKey').onkeydown = (e) => { if (e.key === 'Enter') $('loginBtn').click(); };
+
+  function linkBlock(title, url, hint) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `<div class="label">${title}</div><div class="link"><input readonly><div class="row"><button data-act="copy">複製</button><button data-act="qr">QR Code</button></div></div><div class="qr"></div><p class="sub" style="margin:4px 0 0">${hint}</p>`;
+    wrap.querySelector('input').value = url;
+    wrap.querySelector('[data-act=copy]').onclick = () => copy(url, '連結');
+    const qr = wrap.querySelector('.qr');
+    wrap.querySelector('[data-act=qr]').onclick = () => {
+      if (!qr.childElementCount && window.QRCode) new QRCode(qr, { text: url, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
+      qr.classList.toggle('show');
+    };
+    return wrap;
+  }
+
+  function render(data) {
+    $('login').hidden = true; $('app').hidden = false; $('error').innerHTML = '';
+    $('lineNote').innerHTML = data.line ? '' : '<div class="note card">LINE 尚未設定（Render 的 LINE_CHANNEL_SECRET／LINE_CHANNEL_ACCESS_TOKEN），漏服通知只會走手機通知。</div>';
+    const list = $('list'); list.innerHTML = '';
+    if (!data.elders.length) list.innerHTML = '<div class="card sub">還沒有長輩，請在上方新增。</div>';
+    data.elders.forEach((e) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <div class="elder-head">
+          <div>
+            <div class="elder-name">${esc(e.label)}</div>
+            <div class="chips">
+              <span class="chip ${e.ready ? 'ok' : 'warn'}">${e.ready ? '已設定家庭密碼' : '尚未打開（還沒設定家庭密碼）'}</span>
+              <span class="chip ${e.push.elder ? 'ok' : 'warn'}">長輩手機通知 ${e.push.elder}</span>
+              <span class="chip ${e.push.family ? 'ok' : ''}">家屬手機通知 ${e.push.family}</span>
+              <span class="chip ${e.line.family ? 'ok' : ''}">LINE 家屬 ${e.line.family}</span>
+              <span class="chip">LINE 長輩 ${e.line.elder}</span>
+              ${e.elderOnline ? '<span class="chip ok">長輩端在線</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="label">LINE 綁定碼</div>
+        <div class="row"><span class="code">${esc(e.bindCode)}</span>
+          <button data-act="copyElderBind">複製「綁定長輩」</button>
+          <button data-act="copyFamilyBind">複製「綁定家屬」</button>
+        </div>
+        <div data-slot="links"></div>
+        <details>
+          <summary>改代稱、換碼、刪除</summary>
+          <div class="actions">
+            <div><div class="row"><input data-f="rename" maxlength="20" value="${esc(e.label)}" style="flex:1"><button data-act="rename">改代稱</button></div></div>
+            <div><button data-act="newBindCode">換新綁定碼</button><p>舊綁定碼不能再用來綁定；已經綁定的 LINE 不受影響。</p></div>
+            <div><button data-act="rotateKey">換新存取碼</button><p>連結外流時使用。舊連結全部失效，這位長輩和家屬的手機都要用新連結重新加入主畫面、重新開通知（家庭密碼不變）。</p></div>
+            <div><button class="danger" data-act="delete">刪除這位長輩</button><p>雲端上這位長輩的加密資料、通知訂閱、LINE 綁定都會刪除，無法復原。</p></div>
+          </div>
+        </details>`;
+      const links = card.querySelector('[data-slot=links]');
+      links.appendChild(linkBlock('長輩版連結', e.links.elder, '用長輩的手機打開（Android 用 Chrome、iPhone 用 Safari），加入主畫面。'));
+      links.appendChild(linkBlock('家屬版連結', e.links.family, '給這位長輩的家人。只私下傳，不要貼到群組。'));
+      card.querySelector('[data-act=copyElderBind]').onclick = () => copy(`綁定長輩 ${e.bindCode}`, '「綁定長輩」');
+      card.querySelector('[data-act=copyFamilyBind]').onclick = () => copy(`綁定家屬 ${e.bindCode}`, '「綁定家屬」');
+      const act = async (body, msg) => { try { await api(`/api/admin/elders/${e.id}`, { method: 'POST', body: JSON.stringify(body) }); toast(msg); load(); } catch (err) { if (err.message !== '401') toast(err.message); } };
+      card.querySelector('[data-act=rename]').onclick = () => act({ action: 'rename', label: card.querySelector('[data-f=rename]').value }, '已改代稱');
+      card.querySelector('[data-act=newBindCode]').onclick = () => { if (confirm(`確定要幫「${e.label}」換新綁定碼？`)) act({ action: 'newBindCode' }, '已換新綁定碼'); };
+      card.querySelector('[data-act=rotateKey]').onclick = () => { if (confirm(`確定要幫「${e.label}」換新存取碼？舊連結會全部失效。`)) act({ action: 'rotateKey' }, '已換新存取碼，請重新分享連結'); };
+      card.querySelector('[data-act=delete]').onclick = async () => {
+        const t = prompt(`刪除後無法復原。請輸入代稱「${e.label}」確認刪除：`);
+        if (t !== e.label) { if (t !== null) toast('代稱不一樣，沒有刪除'); return; }
+        try { await api(`/api/admin/elders/${e.id}`, { method: 'DELETE' }); toast('已刪除'); load(); } catch (err) { if (err.message !== '401') toast(err.message); }
+      };
+      list.appendChild(card);
+    });
+  }
+
+  async function load() {
+    if (!KEY) return showLogin();
+    try { render(await api('/api/admin/elders')); } catch (e) { if (e.message !== '401') $('error').innerHTML = `<div class="err">載入失敗：${esc(e.message)}</div>`; }
+  }
+  $('addBtn').onclick = async () => {
+    const label = $('newLabel').value.trim();
+    if (!label) { $('newLabel').focus(); return; }
+    $('addBtn').disabled = true;
+    try { await api('/api/admin/elders', { method: 'POST', body: JSON.stringify({ label }) }); $('newLabel').value = ''; toast(`已新增「${label}」`); load(); }
+    catch (e) { if (e.message !== '401') toast(e.message); }
+    $('addBtn').disabled = false;
+  };
+  $('newLabel').onkeydown = (e) => { if (e.key === 'Enter') $('addBtn').click(); };
+  load();
+})();
+</script>
+</body>
+</html>

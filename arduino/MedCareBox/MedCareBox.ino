@@ -1,10 +1,10 @@
 /*
  * MedCareBox.ino — 用藥小幫手 Arduino 藥盒
  * 由 Processing（MedCareBridge）透過序列埠 9600 bps 傳入指令，一行一個：
- *   REMIND,morning|noon|evening   時間到：該時段 LED 閃爍＋蜂鳴器
+ *   REMIND,morning|noon|evening|bedtime   時間到：該時段 LED 閃爍＋蜂鳴器
  *   LATE,<slot>                   未服用再次提醒：閃得更快＋紅燈
  *   MISSED,<slot>                 判定漏服：紅燈恆亮＋三聲長嗶
- *   CALL                          家屬手動提醒：三顆燈輪流亮＋雙響
+ *   CALL                          家屬手動提醒：早中晚睡前四顆燈輪流亮＋雙響
  *   TAKEN,<slot>                  已服用：綠燈亮 3 秒
  *   STOP                          全部停止
  *   PING                          回 PONG（測試連線）
@@ -16,7 +16,7 @@
  *
  * 接線（Arduino UNO）：
  *   D8  蜂鳴器（無源蜂鳴器＋，另一腳接 GND）
- *   D3  早上 LED（黃）  D5 中午 LED（藍）  D6 晚上 LED（白/紫）
+ *   D3  早上 LED（黃）  D5 中午 LED（藍）  D6 晚上 LED（白）  D12 睡前 LED（紫）
  *   D9  警示 LED（紅）  D10 完成 LED（綠）   ← 每顆 LED 串 220Ω 電阻到 GND
  *   D11 補藥 LED（建議黃色或白色）：藥快吃完、藥盒該補時慢閃
  *   D2  按鈕：一腳接 D2，另一腳接 GND（使用內建上拉）
@@ -27,6 +27,7 @@ const int PIN_BUZZER = 8;
 const int PIN_LED_MORNING = 3;
 const int PIN_LED_NOON = 5;
 const int PIN_LED_EVENING = 6;
+const int PIN_LED_BEDTIME = 12;
 const int PIN_LED_ALERT = 9;
 const int PIN_LED_OK = 10;
 const int PIN_LED_REFILL = 11;
@@ -60,6 +61,7 @@ int slotToPin(const String &slot) {
   if (slot == "morning") return PIN_LED_MORNING;
   if (slot == "noon") return PIN_LED_NOON;
   if (slot == "evening") return PIN_LED_EVENING;
+  if (slot == "bedtime") return PIN_LED_BEDTIME;
   return -1;
 }
 
@@ -67,6 +69,7 @@ void allOff() {
   digitalWrite(PIN_LED_MORNING, LOW);
   digitalWrite(PIN_LED_NOON, LOW);
   digitalWrite(PIN_LED_EVENING, LOW);
+  digitalWrite(PIN_LED_BEDTIME, LOW);
   digitalWrite(PIN_LED_ALERT, LOW);
   digitalWrite(PIN_LED_OK, LOW);
   noTone(PIN_BUZZER);
@@ -141,13 +144,13 @@ void updateOutputs() {
       break;
 
     case CALL: {
-      // 三顆燈輪流亮，每一輪響一次
+      // 早中晚睡前四顆燈輪流亮，每一輪響一次
       if (now - lastToggle >= 300) {
         lastToggle = now;
-        const int pins[3] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING };
-        for (int i = 0; i < 3; i++) digitalWrite(pins[i], i == chaseIndex ? HIGH : LOW);
+        const int pins[4] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING, PIN_LED_BEDTIME };
+        for (int i = 0; i < 4; i++) digitalWrite(pins[i], i == chaseIndex ? HIGH : LOW);
         if (chaseIndex == 0 && soundOn) tone(PIN_BUZZER, 660, 150);
-        chaseIndex = (chaseIndex + 1) % 3;
+        chaseIndex = (chaseIndex + 1) % 4;
       }
       break;
     }
@@ -209,6 +212,7 @@ void setup() {
   pinMode(PIN_LED_MORNING, OUTPUT);
   pinMode(PIN_LED_NOON, OUTPUT);
   pinMode(PIN_LED_EVENING, OUTPUT);
+  pinMode(PIN_LED_BEDTIME, OUTPUT);
   pinMode(PIN_LED_ALERT, OUTPUT);
   pinMode(PIN_LED_OK, OUTPUT);
   pinMode(PIN_LED_REFILL, OUTPUT);
@@ -217,8 +221,8 @@ void setup() {
   lastReed = digitalRead(PIN_REED);
   allOff();
   // 開機自我測試：燈依序亮一次
-  int pins[6] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING, PIN_LED_ALERT, PIN_LED_OK, PIN_LED_REFILL };
-  for (int i = 0; i < 6; i++) { digitalWrite(pins[i], HIGH); delay(120); digitalWrite(pins[i], LOW); }
+  int pins[7] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING, PIN_LED_BEDTIME, PIN_LED_ALERT, PIN_LED_OK, PIN_LED_REFILL };
+  for (int i = 0; i < 7; i++) { digitalWrite(pins[i], HIGH); delay(120); digitalWrite(pins[i], LOW); }
   Serial.println("READY");
 }
 
