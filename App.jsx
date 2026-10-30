@@ -2099,11 +2099,17 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const setSlotTime = (k, v) => update((d) => ({ ...d, settings: { ...d.settings, slots: { ...d.settings.slots, [k]: v } } }));
 
   // 最近 7 天
+  // 清除紀錄之後，清除前的日期整列都不顯示、也不算進服藥率
   const days = useMemo(() => {
     const out = [];
-    for (let i = 0; i < 7; i++) { const d = new Date(); d.setDate(d.getDate() - i); out.push(d); }
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(); d.setDate(d.getDate() - i);
+      const k = dateKey(d);
+      if (data.recordsFrom && k < data.recordsFrom && !data.logs?.[k]) continue;
+      out.push(d);
+    }
     return out;
-  }, [today]); // eslint-disable-line
+  }, [today, data.recordsFrom, data.logs]); // eslint-disable-line
   const stats = useMemo(() => {
     let taken = 0; let total = 0;
     days.forEach((d) => SLOTS.forEach((s) => {
@@ -2141,7 +2147,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   };
   // 清除服藥紀錄：從現在重新開始記錄（現在之前的時段不會再被判定漏服、也不會再通知家人）
   const clearRecords = () => {
-    if (!window.confirm('確定要清除所有服藥紀錄嗎？\n清除後無法復原，會從現在開始重新記錄。\n（藥品清單和設定不會被清除）')) return;
+    if (!window.confirm('確定要清除所有服藥紀錄嗎？\n清除後無法復原，舊的日期也會一起清掉，從今天開始重新記錄。\n（藥品清單和設定不會被清除）')) return;
     update((d) => ({ ...d, logs: {}, events: [], calls: [], demo: false, installedAt: new Date().toISOString(), recordsFrom: dateKey() }));
     showToast('已清除服藥紀錄');
   };
@@ -2250,13 +2256,13 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
         {tab === 'records' && (
           <>
             <div className="grid grid-cols-3 gap-3">
-              <div className={card}><div className="text-sm text-gray-500 font-bold">7 天服藥率</div><div className={`text-3xl font-black ${stats.rate >= 80 ? 'text-green-600' : 'text-orange-500'}`}>{stats.rate}%</div></div>
+              <div className={card}><div className="text-sm text-gray-500 font-bold">{days.length < 7 ? `${days.length} 天服藥率` : '7 天服藥率'}</div><div className={`text-3xl font-black ${stats.rate >= 80 ? 'text-green-600' : 'text-orange-500'}`}>{stats.rate}%</div></div>
               <div className={card}><div className="text-sm text-gray-500 font-bold">已服用</div><div className="text-3xl font-black text-gray-800">{stats.taken}</div></div>
               <div className={card}><div className="text-sm text-gray-500 font-bold">漏服／未紀錄</div><div className="text-3xl font-black text-red-500">{stats.total - stats.taken}</div></div>
             </div>
             <div className={card}>
               <div className="flex justify-between items-center mb-3">
-                <h2 className="text-lg font-black text-gray-800">最近 7 天用藥紀錄</h2>
+                <h2 className="text-lg font-black text-gray-800">{days.length < 7 ? `最近 ${days.length} 天用藥紀錄` : '最近 7 天用藥紀錄'}</h2>
                 <div className="flex gap-2">
                   <button onClick={exportCSV} className="text-sm font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-lg">匯出 CSV</button>
                   <button onClick={clearRecords} className="text-sm font-bold text-red-600 bg-red-50 px-3 py-1.5 rounded-lg">清除紀錄</button>
