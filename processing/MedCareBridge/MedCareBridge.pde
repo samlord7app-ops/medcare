@@ -34,6 +34,7 @@ String[] SLOT_NAMES = { "早上", "中午", "晚上", "睡前" };
 color[] SLOT_COLORS = { #F59E0B, #0EA5E9, #6366F1, #8B5CF6 };
 
 String state = "IDLE";
+boolean buzzerOn = true;      // 藥盒蜂鳴器開關（家屬版設定 → SOUND,1／SOUND,0）
 boolean refillOn = false;     // 需要補藥（和提醒狀態分開）        // IDLE / REMIND / LATE / MISSED / CALL / TAKEN
 int activeSlot = -1;
 String activePhase = "";      // pre 飯前（快閃）／with 隨餐（慢閃）／post 飯後（恆亮）；空白＝沒分杯
@@ -111,7 +112,9 @@ void serialEvent(Serial p) {
   String line = trim(p.readStringUntil('\n'));
   if (line == null || line.length() == 0) return;
   addLog("Arduino → " + line);
-  if (line.equals("BTN") || line.equals("BTN_LONG") || line.equals("BOX_OPEN")) toApp(line);
+  if (line.startsWith("SOUND,")) buzzerOn = line.endsWith("1");
+  // READY：Arduino 剛開機（插上 USB 會重開），請 App 重送蜂鳴器、補藥燈設定
+  if (line.equals("BTN") || line.equals("BTN_LONG") || line.equals("BOX_OPEN") || line.equals("READY")) toApp(line);
 }
 
 void toArduino(String msg) {
@@ -127,6 +130,7 @@ void applyState(String msg) {
   String[] parts = split(msg, ',');
   String cmd = parts[0];
   if (cmd.equals("REFILL")) { refillOn = parts.length > 1 && parts[1].equals("1"); return; }
+  if (cmd.equals("SOUND")) { buzzerOn = parts.length > 1 && parts[1].equals("1"); return; }
   int slot = parts.length > 1 ? slotIndex(parts[1]) : -1;
   if (cmd.equals("REMIND") || cmd.equals("LATE") || cmd.equals("MISSED")) { state = cmd; activeSlot = slot; activePhase = parts.length > 2 ? trim(parts[2]) : ""; }
   else if (cmd.equals("CALL")) { state = "CALL"; activeSlot = -1; }
@@ -210,6 +214,8 @@ void draw() {
   ellipse(width - 60, 100, 34, 34);
   fill(#334155); textSize(14); textAlign(RIGHT, CENTER);
   text(refillOn ? "需要補藥" : "藥量充足", width - 86, 100);
+  fill(buzzerOn ? #334155 : #DC2626);
+  text(buzzerOn ? "蜂鳴器：開" : "蜂鳴器：關（只亮燈）", width - 86, 130);
   textAlign(LEFT, TOP);
   text("訊息紀錄（鍵盤 B=按鈕  L=長按（藥盒已補充）  O=開盒  S=停止  P=PING）", 24, 365);
   synchronized (logs) {

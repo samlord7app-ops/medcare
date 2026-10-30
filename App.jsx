@@ -27,6 +27,7 @@ const TrashIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill
 const ClockIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>;
 const WaterIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3c3 4 6 7.5 6 11a6 6 0 11-12 0c0-3.5 3-7 6-11z" /></svg>;
 const VolumeIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /></svg>;
+const MuteIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l4-4m0 4l-4-4" /></svg>;
 const SendIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>;
 const ChartIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>;
 const EditIcon = ({ className = "w-6 h-6" }) => <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>;
@@ -272,7 +273,13 @@ const medSpeech = (m) => {
 };
 
 // ---------- 聲音：系統嗶聲＋語音（沿用原版，增加重複嗶聲） ----------
+// 長輩版可以切成「靜音」：不嗶、不念，只顯示文字（手機支援的話改成震動）
+const SOUND = { muted: false };
 const triggerAudio = (text, beeps = 1) => {
+  if (SOUND.muted) {
+    try { navigator.vibrate?.(beeps > 1 ? [400, 150, 400, 150, 400] : [300]); } catch (e) {}
+    return;
+  }
   try {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     const ctx = new AudioContext();
@@ -353,6 +360,7 @@ const defaultData = () => ({
     postMin: 30,      // 飯後的藥：用餐時間之後幾分鐘提醒
     pin: '1234',
     hwEnabled: false,
+    boxSound: true,   // Arduino 藥盒蜂鳴器（和長輩手機的靜音分開設定）
     hwUrl: 'ws://localhost:8025/medcare',
     refillAlertDays: 3,                                           // 剩幾天份就提醒補藥
     pillbox: { enabled: false, days: 7, lastRefill: '', alertBefore: 1 },  // 實體藥盒：可裝幾天、提前幾天提醒
@@ -863,8 +871,8 @@ const HW_LABEL = { off: '未啟用', connecting: '連線中…', connected: '已
 const HW_COLOR = { off: 'bg-gray-300', connecting: 'bg-amber-400', connected: 'bg-green-500', disconnected: 'bg-red-400', error: 'bg-red-500' };
 
 // ---------- 共用小元件 ----------
-const Toast = ({ msg }) => msg ? (
-  <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[70] bg-gray-900 text-white px-6 py-3 rounded-2xl shadow-xl font-bold text-lg max-w-[90vw] text-center">{msg}</div>
+const Toast = ({ msg, low = false }) => msg ? (
+  <div className={`fixed ${low ? 'bottom-32' : 'top-6'} left-1/2 -translate-x-1/2 z-[70] bg-gray-900 text-white px-6 py-3 rounded-2xl shadow-xl font-bold text-lg max-w-[90vw] text-center`}>{msg}</div>
 ) : null;
 
 const StatusBadge = ({ status, big = false }) => {
@@ -973,7 +981,7 @@ const AuthView = ({ onCancel, onSuccess, currentPassword }) => {
 const cleanDrugName = (n) => String(n || '').replace(/[（(][^）)]*[）)]/g, '').trim();
 
 // ---------- 提醒全螢幕（視覺＋聲音） ----------
-const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck }) => {
+const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMute }) => {
   // alarm.slot 是某一杯（'morning.pre'）；家屬附時段的提醒只帶時段，換成這個時段現在該吃的那一杯
   const doseKey = alarm.slot ? resolveDoseKey(data, alarm.slot) || alarm.slot : null;
   const dose = doseKey ? findDose(data, doseKey) : null;
@@ -1002,13 +1010,20 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck }) => {
     triggerAudio(speech, alarm.kind === 'late' ? 3 : 2);
     const t = setInterval(() => triggerAudio(speech, 2), 20000);
     return () => { clearInterval(t); stopSpeech(); };
-  }, [speech, alarm.kind]);
+  }, [speech, alarm.kind, muted]);
 
   const theme = alarm.kind === 'call' ? 'bg-emerald-600' : alarm.kind === 'late' ? 'bg-red-600' : 'bg-blue-600';
   return (
     <div className={`fixed inset-0 z-[60] ${theme} text-white flex flex-col overflow-y-auto`}>
       <div className="absolute inset-0 bg-white/10 animate-pulse pointer-events-none" />
       <div className="relative flex-1 max-w-xl w-full mx-auto p-6 flex flex-col">
+        {onToggleMute && (
+          <button onClick={onToggleMute} className={`w-full rounded-2xl px-4 py-3 font-black flex items-center justify-center gap-3 active:scale-95 transition-all ${muted ? 'bg-white text-red-600 text-2xl mute-pulse' : 'bg-white/20 text-white text-xl'}`}>
+            {muted
+              ? <><MuteIcon className="w-10 h-10 shrink-0" /><span className="text-left leading-tight">靜音中・只顯示文字<span className="block text-lg font-bold">點這裡打開聲音</span></span></>
+              : <><VolumeIcon className="w-7 h-7" />聲音開著（點這裡改成靜音）</>}
+          </button>
+        )}
         <div className="flex items-center gap-3 mt-4">
           {alarm.kind === 'call' ? <PhoneIcon className="w-14 h-14" /> : <BellIcon className="w-14 h-14 animate-bounce" />}
           <div>
@@ -1172,6 +1187,19 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000); };
 
+  // ---- 靜音：只存在這支手機（長輩在外面不方便出聲時用），隨時可以切回來 ----
+  const [muted, setMuted] = useState(() => lsGet('elder-mute') === '1');
+  SOUND.muted = muted;
+  useEffect(() => () => { SOUND.muted = false; }, []);   // 離開長輩版（切到家屬版）就恢復
+  const toggleMute = () => {
+    const next = !muted;
+    SOUND.muted = next;
+    setMuted(next);
+    lsSet('elder-mute', next ? '1' : '0');
+    if (next) { stopSpeech(); showToast('已經改成靜音：提醒只顯示文字，不會念出來'); }
+    else { if (!alarmRef.current) triggerAudio('聲音已經打開，提醒會念給您聽。', 1); showToast('聲音已經打開'); }
+  };
+
   // ---- 記錄服藥 ----
   // key 是某一杯（例如 'morning.pre'）；只給時段（家屬附時段的提醒）時，換成這個時段現在該吃的那一杯
   const markTaken = useCallback((key0, source = 'app') => {
@@ -1212,6 +1240,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   // ---- 硬體 ----
   const hwRef = useRef(null);
+  const hwResync = useRef(null);
   const onHwMessage = useCallback((line) => {
     const [cmd] = line.split(',');
     const a = alarmRef.current;
@@ -1222,6 +1251,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
       if (due) markTaken(due, cmd === 'BTN' ? 'arduino' : 'pillbox');
       else showToast('現在沒有需要吃的藥');
     }
+    if (cmd === 'READY') { hwResync.current?.(); return; }
     if (cmd === 'BTN_LONG') {
       // 長按藥盒按鈕：家屬補好藥盒了
       if (!dataRef.current.settings.pillbox?.enabled) { showToast('藥盒補充提醒沒有開啟（家屬版 設定）'); return; }
@@ -1245,6 +1275,12 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
   useEffect(() => {
     if (hw.status === 'connected') hw.send(`REFILL,${needRefill ? 1 : 0}`);
   }, [needRefill, hw.status]); // eslint-disable-line
+  // 藥盒蜂鳴器開關：連上時、家屬改設定時、Arduino 重開（READY）時都送一次
+  const boxSound = data.settings.boxSound !== false;
+  useEffect(() => {
+    if (hw.status === 'connected') hw.send(`SOUND,${boxSound ? 1 : 0}`);
+  }, [boxSound, hw.status]); // eslint-disable-line
+  hwResync.current = () => { hw.send(`SOUND,${boxSound ? 1 : 0}`); hw.send(`REFILL,${needRefill ? 1 : 0}`); };
   useEffect(() => {
     if (!started || serverMode) return;
     const due = dueRefillNotices(data, now);
@@ -1387,6 +1423,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
         <PillIcon className="w-24 h-24 mb-6" />
         <h1 className="text-5xl font-black mb-3">用藥小幫手</h1>
         <p className="text-2xl opacity-90 mb-10">{data.settings.elderName}，點一下下面的按鈕開始</p>
+        {muted && <div className="mb-8 bg-white text-red-600 rounded-2xl px-5 py-3 text-2xl font-black flex items-center gap-2"><MuteIcon className="w-9 h-9 shrink-0" />目前是靜音，開始後可在最上面打開聲音</div>}
         <button onClick={start} className="bg-white text-blue-700 text-4xl font-black px-12 py-8 rounded-[2rem] shadow-2xl active:scale-95 transition-all">開始使用</button>
         <button onClick={onOpenFamily} className="mt-10 text-white/80 underline text-lg">家屬登入</button>
       </div>
@@ -1401,8 +1438,23 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   return (
     <div className="min-h-screen bg-gray-50 pb-32">
-      <Toast msg={toast} />
-      {alarm && <AlarmOverlay alarm={alarm} data={data} onTaken={(k) => markTaken(k)} onSnooze={snooze} onAck={ackCall} />}
+      <Toast msg={toast} low />
+      {alarm && <AlarmOverlay alarm={alarm} data={data} onTaken={(k) => markTaken(k)} onSnooze={snooze} onAck={ackCall} muted={muted} onToggleMute={toggleMute} />}
+      {/* 聲音狀態：一直固定在畫面最上面，一眼就看得出現在有沒有靜音 */}
+      <button onClick={toggleMute} aria-pressed={muted} aria-label={muted ? '目前靜音，點一下打開聲音' : '目前有聲音，點一下改成靜音'}
+        className={`sticky top-0 z-40 w-full flex items-center justify-center gap-3 px-4 font-black active:scale-[0.99] transition-all ${muted ? 'bg-red-600 text-white py-4 text-2xl shadow-lg' : 'bg-white text-gray-700 py-2.5 text-xl border-b border-gray-200'}`}>
+        {muted ? (
+          <>
+            <MuteIcon className="w-9 h-9 shrink-0" />
+            <span className="text-left leading-tight">靜音中・只顯示文字<span className="block text-lg font-bold opacity-90">點這裡打開聲音</span></span>
+          </>
+        ) : (
+          <>
+            <VolumeIcon className="w-7 h-7 shrink-0 text-blue-600" />
+            <span>聲音開著<span className="text-gray-400 font-bold">｜點這裡改靜音</span></span>
+          </>
+        )}
+      </button>
       {detail && <MedDetail med={detail} data={data} onClose={() => setDetail(null)} onAsk={() => { setAskPreset({ drug: detail.name, t: Date.now() }); setDetail(null); setTab('search'); }} />}
 
       <header className="bg-white px-6 pt-8 pb-6 rounded-b-[2rem] shadow-sm">
@@ -1415,6 +1467,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
           <div className="flex flex-col items-end gap-2">
             <button onClick={onOpenFamily} className="p-3 bg-gray-100 rounded-2xl text-gray-500" aria-label="家屬設定"><LockIcon className="w-7 h-7" /></button>
             {data.settings.hwEnabled && hwHere && <span className="flex items-center gap-1.5 text-sm font-bold text-gray-500"><span className={`w-3 h-3 rounded-full ${HW_COLOR[hw.status]}`} />藥盒{HW_LABEL[hw.status]}</span>}
+            {data.settings.hwEnabled && hwHere && !boxSound && <span className="text-sm font-black text-red-600">藥盒蜂鳴器關</span>}
           </div>
         </div>
       </header>
@@ -2845,6 +2898,14 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                 <span className="font-bold text-gray-700">長輩端連線藥盒</span>
                 <ToggleSwitch checked={data.settings.hwEnabled} onChange={() => setSetting('hwEnabled', !data.settings.hwEnabled)} />
               </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-gray-700">藥盒蜂鳴器</div>
+                  <div className={`text-sm font-bold ${data.settings.boxSound !== false ? 'text-gray-500' : 'text-red-600'}`}>{data.settings.boxSound !== false ? '開：時間到會嗶嗶響＋亮燈' : '關（靜音）：只亮燈、不會響'}</div>
+                </div>
+                <ToggleSwitch checked={data.settings.boxSound !== false} onChange={() => setSetting('boxSound', data.settings.boxSound === false)} />
+              </div>
+              <p className="text-xs text-gray-500 -mt-1">和長輩手機上的「靜音」分開：手機靜音不影響藥盒，藥盒關掉蜂鳴器也不影響手機。設定會存在 Arduino 裡，拔電再插上也記得。</p>
               <label className="block"><span className="font-bold text-gray-700 text-sm">Processing WebSocket 位址</span>
                 <input value={data.settings.hwUrl} onChange={(e) => setSetting('hwUrl', e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1 font-mono text-sm" />
               </label>

@@ -11,6 +11,7 @@
  *   TAKEN,<slot>                  已服用：綠燈亮 3 秒
  *   STOP                          全部停止
  *   PING                          回 PONG（測試連線）
+ *   SOUND,1 / SOUND,0             藥盒蜂鳴器開／關（關掉時只亮燈不響；設定存在 EEPROM，拔電也記得）
  *   REFILL,1 / REFILL,0           需要補藥：補藥燈慢閃／熄滅（和上面的提醒互不影響）
  * Arduino 回傳：
  *   BTN        長輩按下實體「我吃了」按鈕（短按）
@@ -26,6 +27,8 @@
  *   D7  磁簧開關（選配）：一腳接 D7，另一腳接 GND；蓋子關上時導通
  */
 
+#include <EEPROM.h>
+
 const int PIN_BUZZER = 8;
 const int PIN_LED_MORNING = 3;
 const int PIN_LED_NOON = 5;
@@ -39,6 +42,13 @@ const int PIN_REED = 7;
 const bool USE_REED = false;          // 有裝磁簧開關再改成 true
 
 const unsigned long SOUND_LIMIT_MS = 60000;  // 單次提醒最多響 60 秒（App 會定時再提醒）
+const int EEPROM_SOUND = 0;           // EEPROM 第 0 格：1＝蜂鳴器開、0＝關（全新的板子是 255，當作開）
+bool buzzerOn = true;
+
+// 所有聲音都走這裡：蜂鳴器關掉時不響
+void beep(int freq, int ms) {
+  if (buzzerOn) tone(PIN_BUZZER, freq, ms);
+}
 
 enum Mode { IDLE, REMIND, LATE, MISSED, CALL, DONE };
 Mode mode = IDLE;
@@ -99,12 +109,12 @@ void setMode(Mode m, int pin) {
   if (m == MISSED) {
     digitalWrite(PIN_LED_ALERT, HIGH);
     if (slotPin >= 0) digitalWrite(slotPin, HIGH);
-    for (int i = 0; i < 3; i++) { tone(PIN_BUZZER, 440, 600); delay(800); }
+    for (int i = 0; i < 3; i++) { beep(440, 600); delay(800); }
   } else if (m == DONE) {
     digitalWrite(PIN_LED_OK, HIGH);
-    tone(PIN_BUZZER, 1047, 120); delay(150);
-    tone(PIN_BUZZER, 1319, 120); delay(150);
-    tone(PIN_BUZZER, 1568, 200);
+    beep(1047, 120); delay(150);
+    beep(1319, 120); delay(150);
+    beep(1568, 200);
   }
 }
 
@@ -128,6 +138,14 @@ void handleCommand(String line) {
   else if (cmd == "TAKEN") setMode(DONE, -1);
   else if (cmd == "STOP") setMode(IDLE, -1);
   else if (cmd == "PING") Serial.println("PONG");
+  else if (cmd == "SOUND") {
+    bool on = (arg == "1");
+    if (on != buzzerOn) EEPROM.write(EEPROM_SOUND, on ? 1 : 0);
+    buzzerOn = on;
+    if (!on) noTone(PIN_BUZZER);
+    else beep(1319, 150);              // 打開時嗶一聲確認
+    Serial.println(on ? "SOUND,1" : "SOUND,0");
+  }
   else if (cmd == "REFILL") {
     refillOn = (arg == "1");
     if (!refillOn) digitalWrite(PIN_LED_REFILL, LOW);
@@ -149,7 +167,7 @@ void updateOutputs() {
       // 每秒嗶一聲（再次提醒的音比較高）
       if (soundOn && now - lastBeep >= 1000) {
         lastBeep = now;
-        tone(PIN_BUZZER, mode == LATE ? 988 : 880, mode == LATE ? 120 : 200);
+        beep(mode == LATE ? 988 : 880, mode == LATE ? 120 : 200);
       }
       // 再次提醒：紅燈另外閃
       if (mode == LATE && now - lastAlert >= 250) {
@@ -165,7 +183,7 @@ void updateOutputs() {
         lastToggle = now;
         const int pins[4] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING, PIN_LED_BEDTIME };
         for (int i = 0; i < 4; i++) digitalWrite(pins[i], i == chaseIndex ? HIGH : LOW);
-        if (chaseIndex == 0 && soundOn) tone(PIN_BUZZER, 660, 150);
+        if (chaseIndex == 0 && soundOn) beep(660, 150);
         chaseIndex = (chaseIndex + 1) % 4;
       }
       break;
@@ -201,7 +219,7 @@ void readButton() {
     if (b == LOW) {                 // 按下
       buttonDownAt = now;
       longSent = false;
-      tone(PIN_BUZZER, 1200, 60);
+      beep(1200, 60);
     } else if (!longSent) {         // 放開：短按
       Serial.println("BTN");
     }
@@ -209,7 +227,7 @@ void readButton() {
   if (lastButton == LOW && !longSent && now - buttonDownAt >= LONG_PRESS_MS) {
     longSent = true;
     Serial.println("BTN_LONG");
-    tone(PIN_BUZZER, 1568, 150); delay(180); tone(PIN_BUZZER, 1568, 150);
+    beep(1568, 150); delay(180); beep(1568, 150);
   }
 }
 
@@ -235,6 +253,7 @@ void readReed() {
 
 void setup() {
   Serial.begin(9600);
+  buzzerOn = EEPROM.read(EEPROM_SOUND) != 0;   // 上次的設定（全新板子是 255 → 開）
   pinMode(PIN_BUZZER, OUTPUT);
   pinMode(PIN_LED_MORNING, OUTPUT);
   pinMode(PIN_LED_NOON, OUTPUT);
@@ -251,6 +270,7 @@ void setup() {
   int pins[7] = { PIN_LED_MORNING, PIN_LED_NOON, PIN_LED_EVENING, PIN_LED_BEDTIME, PIN_LED_ALERT, PIN_LED_OK, PIN_LED_REFILL };
   for (int i = 0; i < 7; i++) { digitalWrite(pins[i], HIGH); delay(120); digitalWrite(pins[i], LOW); }
   Serial.println("READY");
+  Serial.println(buzzerOn ? "SOUND,1" : "SOUND,0");
 }
 
 void loop() {
