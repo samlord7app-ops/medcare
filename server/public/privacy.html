@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隱私說明與免責聲明｜用藥小幫手</title>
+<link rel="icon" href="icon-192.png">
+<style>
+  :root { --bg:#f8fafc; --card:#ffffff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --blue:#2563eb; --amber-soft:#fffbeb; --amber:#92400e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0b1220; --card:#111a2e; --ink:#e2e8f0; --muted:#a3b1c6; --line:#23304a; --blue:#60a5fa; --amber-soft:#2a2110; --amber:#fbbf24; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.8 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:28px 16px 64px; }
+  h1 { font-size:26px; line-height:1.4; margin:0 0 4px; }
+  .meta { color:var(--muted); font-size:14px; margin:0 0 20px; }
+  nav { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:20px; }
+  nav a { font-size:15px; font-weight:700; color:var(--blue); text-decoration:none; background:var(--card); border:1px solid var(--line); border-radius:999px; padding:6px 14px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; margin-bottom:16px; }
+  h2 { font-size:21px; margin:0 0 10px; }
+  h3 { font-size:17px; margin:18px 0 6px; }
+  p { margin:0 0 10px; }
+  ul, ol { margin:0 0 10px; padding-left:22px; }
+  li { margin-bottom:4px; }
+  table { width:100%; border-collapse:collapse; font-size:15px; margin:6px 0 12px; }
+  th, td { text-align:left; vertical-align:top; padding:8px 6px; border-top:1px solid var(--line); }
+  th { color:var(--muted); font-weight:700; white-space:nowrap; }
+  .key { background:var(--amber-soft); color:var(--amber); border-radius:12px; padding:12px 14px; font-weight:700; margin-bottom:12px; }
+  a { color:var(--blue); }
+  @media (max-width:520px) { th { white-space:normal; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>用藥小幫手｜隱私說明與免責聲明</h1>
+  <p class="meta">最後更新：2026 年 10 月 31 日　｜　服務提供者：{{OPERATOR}}　｜　聯絡方式：{{CONTACT}}</p>
+  <nav><a href="#privacy">隱私說明</a><a href="#disclaimer">免責聲明</a><a href="#rights">您的權利</a></nav>
+
+  <section>
+    <div class="key">重點摘要</div>
+    <ul>
+      <li>用藥小幫手是<b>生活提醒工具</b>，不是醫療器材，也不提供醫療建議。用藥請一律遵照醫師、藥師指示。</li>
+      <li><b>藥名、劑量、備註等用藥內容</b>會先在您的手機上用「家庭密碼」加密才上傳，服務提供者也看不到。</li>
+      <li>為了準時提醒，伺服器需要知道：<b>提醒時間、每一餐吃了沒、長輩代稱</b>。</li>
+      <li>提醒可能因網路、手機設定或主機狀況<b>延遲或沒送到</b>，請不要把它當成唯一的提醒方式。</li>
+      <li>身體不適或誤服藥物，請立即聯絡醫師、藥師；緊急狀況請撥 <b>119</b>。</li>
+    </ul>
+  </section>
+
+  <section id="privacy">
+    <h2>一、隱私說明（個人資料蒐集告知）</h2>
+    <p>依照《個人資料保護法》第 8 條，說明本服務如何蒐集、處理及利用您的個人資料。</p>
+
+    <h3>1. 蒐集目的</h3>
+    <p>提供服藥時間提醒、服藥紀錄、漏服通知家屬、LINE 綁定與申請服務，以及維持系統正常運作。</p>
+
+    <h3>2. 蒐集哪些資料、存在哪裡</h3>
+    <table>
+      <tr><th>資料</th><th>存放方式</th><th>服務提供者看得到嗎</th></tr>
+      <tr><td>藥名、劑量、庫存、服用方式、注意事項、不可併用、長輩稱呼、家屬密碼、家人提醒的內容</td><td>在手機上以家庭密碼加密（AES-256）後存於雲端；手機本機另存一份</td><td><b>看不到</b>（沒有家庭密碼無法解開）</td></tr>
+      <tr><td>長輩代稱（例如「王家阿嬤」）</td><td>雲端，未加密</td><td>看得到（會出現在通知與 LINE 中，請勿使用全名）</td></tr>
+      <tr><td>早、中、晚、睡前的提醒時間；每一餐是否服用、服用或漏服的時間；療程起訖日（不含藥名）</td><td>雲端，未加密</td><td>看得到（伺服器需要這些資料才能準時提醒、判斷漏服）</td></tr>
+      <tr><td>手機通知的訂閱資訊（推播位址、瀏覽器版本）</td><td>雲端</td><td>看得到</td></tr>
+      <tr><td>LINE 使用者識別碼（userId）、綁定身分（長輩或家屬）、申請新增長輩的代稱與時間</td><td>雲端</td><td>看得到。另外會收到您傳給官方帳號的文字（例如「我吃了」「今天」），用來執行指令；不會取得您的 LINE 名稱、電話或與其他人的聊天內容</td></tr>
+      <tr><td>處方箋照片</td><td>預設只在手機上辨識，不上傳</td><td>不會取得。若您自行開啟「AI 辨識」，照片會傳給 Google Gemini 辨識，本服務不儲存</td></tr>
+    </table>
+    <p>本服務<b>不會</b>蒐集您的姓名、身分證字號、電話、地址或位置。</p>
+
+    <h3>3. 利用期間、地區、對象及方式</h3>
+    <ul>
+      <li><b>期間</b>：從開始使用到您要求刪除，或服務提供者刪除該位長輩為止。刪除後，雲端資料一併移除；您手機上的本機資料需由您自行刪除 App 或清除瀏覽器資料。</li>
+      <li><b>地區</b>：資料存放在雲端服務的主機，可能位於臺灣以外的地區（例如新加坡、美國）。</li>
+      <li><b>對象</b>：只用於本服務。下列第三方因提供技術服務而會經手資料：
+        <ul>
+          <li>Render（主機）、Upstash（資料庫）：存放上表所列資料；用藥內容為加密狀態。</li>
+          <li>Apple、Google 等手機推播服務：傳送通知。通知內容在傳輸時加密，伺服器送出的文字不含藥名。</li>
+          <li>LINE（LY Corporation）：傳送與接收 LINE 訊息。LINE 訊息只寫長輩代稱與時段，不寫藥名。</li>
+          <li>Google Gemini：只有在您自行開啟處方箋「AI 辨識」時才會使用。</li>
+        </ul>
+      </li>
+      <li><b>方式</b>：以自動化方式處理，用於排程提醒、判斷漏服、傳送通知。不做行銷、不出售、不提供給其他人。</li>
+    </ul>
+
+    <h3>4. 不提供資料的影響</h3>
+    <p>您可以選擇不使用本服務。若不提供提醒時間與服藥紀錄，本服務無法提醒與通知家屬；若不綁定 LINE，就不會收到 LINE 通知，但手機 App 通知仍可使用。</p>
+
+    <h3>5. 安全措施</h3>
+    <ul>
+      <li>用藥內容以家庭密碼在手機端加密，伺服器只接受加密後的資料。</li>
+      <li>每位長輩有獨立的存取碼與家庭密碼，不同家庭之間的資料彼此看不到。</li>
+      <li>連線全程使用 HTTPS；LINE 訊息會驗證來源簽章。</li>
+      <li>請妥善保管 App 連結（含存取碼）與家庭密碼，只分享給家人。若連結外流，可請服務提供者更換存取碼。</li>
+    </ul>
+  </section>
+
+  <section id="rights">
+    <h2>二、您的權利</h2>
+    <p>依《個人資料保護法》第 3 條，您可以就自己的個人資料行使以下權利：</p>
+    <ol>
+      <li>查詢或請求閱覽；</li>
+      <li>請求製給複製本（家屬版 App 可自行「匯出 CSV」）；</li>
+      <li>請求補充或更正（多數資料可在 App 內自行修改）；</li>
+      <li>請求停止蒐集、處理或利用；</li>
+      <li>請求刪除。</li>
+    </ol>
+    <p><b>怎麼做：</b></p>
+    <ul>
+      <li>不想再收 LINE 通知：在 LINE 傳「解除綁定」，或直接封鎖官方帳號。</li>
+      <li>清除服藥紀錄：家屬版「紀錄」頁按「清除紀錄」。</li>
+      <li>刪除整位長輩的所有資料，或行使其他權利：請透過 {{CONTACT}} 聯絡服務提供者，我們會在確認身分後盡快處理。</li>
+    </ul>
+  </section>
+
+  <section id="disclaimer">
+    <h2>三、免責聲明</h2>
+    <ol>
+      <li><b>不是醫療器材，也不提供醫療建議。</b>本服務只依照您輸入的時間發出提醒，不判斷藥物是否適合、劑量是否正確，也不取代醫師、藥師的診斷與指示。</li>
+      <li><b>藥品資料由使用者自行輸入。</b>藥名、劑量、注意事項、不可併用等內容，請依照醫師處方、藥袋或藥品仿單填寫並自行核對。拍照辨識（含 AI 辨識）只是輔助輸入，可能辨識錯誤，匯入前務必逐項對照藥袋。</li>
+      <li><b>提醒可能延遲或失敗。</b>本服務使用免費或低成本的雲端主機，可能因主機重新啟動、網路中斷、手機省電或勿擾設定、通知權限被關閉、LINE 訊息額度用完等原因，延遲或未送達提醒與漏服通知。請保留其他提醒方式（例如手機鬧鐘、家人提醒），不要把本服務當成唯一依據。</li>
+      <li><b>漏服的處理。</b>系統顯示「漏服」時，是否補吃、如何補吃，請先詢問醫師或藥師，不要自行加倍服用。</li>
+      <li><b>緊急狀況。</b>身體不適、誤服、過量服藥，請立即就醫或撥打 119；本服務無法處理緊急狀況。</li>
+      <li><b>服務變更與中止。</b>服務提供者可能因維護、成本或其他原因調整、暫停或終止服務，會盡量事先透過 LINE 或 App 通知。</li>
+      <li><b>責任範圍。</b>在法律允許的範圍內，因使用或無法使用本服務所生的直接或間接損害，服務提供者不負賠償責任；但因服務提供者故意或重大過失所致者，依法負責。</li>
+      <li><b>使用即表示同意。</b>設定家庭密碼、綁定 LINE 或申請新增長輩，即表示您已閱讀並同意本說明。為長輩設定時，請先向長輩說明並取得同意。</li>
+    </ol>
+  </section>
+
+  <p class="meta">本說明如有修改，會更新本頁的「最後更新」日期；重大變更會透過 LINE 官方帳號通知。</p>
+</main>
+</body>
+</html>

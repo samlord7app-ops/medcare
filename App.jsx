@@ -2456,6 +2456,14 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
               <label className="block"><span className="font-bold text-gray-700 text-sm">家屬密碼（4–6 位數字）</span><input inputMode="numeric" value={data.settings.pin} onChange={(e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 6); if (v.length >= 4) setSetting('pin', v); }} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1 font-mono" /></label>
             </div>
 
+            {serverMode && (
+              <div className={`${card} space-y-2`}>
+                <h2 className="text-lg font-black text-gray-800">隱私與免責</h2>
+                <p className="text-sm text-gray-600">本 App 是生活提醒工具，不是醫療器材，也不提供醫療建議；用藥請遵照醫師、藥師指示。提醒可能因網路或手機設定延遲，請保留其他提醒方式。藥名等用藥內容在手機上加密，服務提供者看不到。</p>
+                <a href="/privacy" target="_blank" rel="noopener" className="inline-block text-sm font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-lg">查看完整隱私說明與免責聲明</a>
+              </div>
+            )}
+
             <div className={`${card} space-y-2`}>
               <h2 className="text-lg font-black text-gray-800">展示／測試</h2>
               <p className="text-sm text-gray-500">想馬上看到提醒：把某個時段時間改成現在時間。提醒會出現在<b>長輩的手機</b>（雲端版約 1 分鐘內；長輩手機要先開啟通知），家屬手機只會收到「還沒吃」和「漏服」通知。</p>
@@ -2526,6 +2534,7 @@ const PassGate = ({ mode, unlock }) => {
         <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="家庭密碼" aria-label="家庭密碼" autoComplete={setting ? 'new-password' : 'current-password'} />
         {setting && <input type="password" value={pass2} onChange={(e) => setPass2(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="再輸入一次" aria-label="再輸入一次家庭密碼" autoComplete="new-password" />}
         {error && <div className="bg-red-50 text-red-700 rounded-xl p-3 text-sm font-bold">{error}</div>}
+        {setting && <p className="text-xs text-gray-500">按「設定」即表示您已閱讀並同意<a href="/privacy" target="_blank" rel="noopener" className="text-blue-600 underline">隱私說明與免責聲明</a>。為長輩設定時，請先向長輩說明。</p>}
         <button onClick={submit} disabled={busy || !pass} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl">{busy ? '處理中…' : setting ? '設定' : '開啟'}</button>
         {!first && (
           <button onClick={() => { setReset(!reset); setError(''); }} className="w-full text-sm text-gray-500 underline">{reset ? '我想起來了，回去輸入密碼' : '忘記家庭密碼？'}</button>

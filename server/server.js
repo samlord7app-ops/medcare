@@ -62,6 +62,9 @@ const cfg = {
   lineApi: process.env.LINE_API_BASE || 'https://api.line.me',
   publicUrl: (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || fileCfg.publicUrl || '').replace(/\/$/, ''),
   tickMs: Number(process.env.MEDCARE_TICK_MS) || 15000,
+  // 隱私說明頁上顯示的服務提供者與聯絡方式（Render → Environment 可改）
+  operatorName: (process.env.OPERATOR_NAME || '').trim() || '用藥小幫手管理者',
+  operatorContact: (process.env.OPERATOR_CONTACT || '').trim() || 'LINE 官方帳號「用藥小幫手」留言',
   // 處方箋 AI 辨識（選配）：金鑰只放在伺服器，不會出現在網頁裡
   geminiKey: process.env.GEMINI_API_KEY || fileCfg.geminiKey || '',
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3-flash-preview',
@@ -161,6 +164,16 @@ if (!Array.isArray(elders)) {
 const saveElders = () => writeJSON('elders.json', elders);
 const saveLine = () => writeJSON('line.json', lineUsers);
 
+// ---------- LINE 申請新增長輩 ----------
+// requests.json：[{ id, userId, label, at, status: 'pending'|'approved'|'rejected', elderId?, doneAt? }]
+// 管理者的 LINE：在管理頁看「管理者 LINE 綁定碼」，用 LINE 傳「綁定管理者 綁定碼」後，有新申請會用 LINE 通知
+let requests = readJSON('requests.json', []);
+const saveRequests = () => writeJSON('requests.json', requests);
+if (!fileCfg.adminLineCode) { fileCfg.adminLineCode = String(crypto.randomInt(10000000, 100000000)); writeJSON('config.json', fileCfg); }
+if (!Array.isArray(fileCfg.adminLineUsers)) fileCfg.adminLineUsers = [];
+const saveAdminLine = () => writeJSON('config.json', fileCfg);
+const isAdminLine = (userId) => fileCfg.adminLineUsers.includes(userId);
+
 // 執行中的狀態
 const tenants = new Map();   // id → T
 const byKey = new Map();     // accessKey → T
@@ -179,6 +192,17 @@ function loadTenant(meta) {
 }
 elders.forEach(loadTenant);
 const label = (T) => T.meta.label || '長輩';
+const privacyUrl = () => `${cfg.publicUrl || ''}/privacy`;
+const PRIVACY_SHORT = () => [
+  '【隱私說明與免責聲明（重點）】',
+  '・用藥小幫手是生活提醒工具，不是醫療器材，也不提供醫療建議；用藥請遵照醫師、藥師指示。',
+  '・藥名、劑量等用藥內容在手機上用家庭密碼加密，服務提供者看不到。',
+  '・伺服器會保存：長輩代稱、提醒時間、每餐吃了沒、您的 LINE 識別碼與綁定身分。',
+  '・提醒可能因網路或手機設定延遲或沒送到，請保留其他提醒方式；緊急狀況請撥 119。',
+  '・想刪除資料或停止通知：傳「解除綁定」，或留言聯絡管理者。',
+  '',
+  `完整內容：${privacyUrl()}`,
+].join('\n');
 
 // ---------- 即時同步（SSE） ----------
 const sse = (res, type, payload) => res.write(`event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -397,13 +421,22 @@ const HELP_FULL = [
   '・家屬：長輩漏服藥時會收到 LINE 通知；傳「今天」看長輩今天的狀況',
   '・每天的吃藥提醒會用手機的「用藥小幫手」App 通知',
   '',
+  '▍申請新增長輩（第一次使用、還沒有綁定碼）',
+  '・傳「申請 長輩代稱」，例如：申請 王家阿嬤',
+  '・代稱會出現在通知上，請不要用全名',
+  '・管理者核准後，會用 LINE 把綁定碼和 App 連結傳給您，並自動幫您綁定成家屬',
+  '',
   '▍如何解除綁定',
   '・傳「解除綁定」：全部解除，之後不會再收到 LINE 通知',
   '・傳「解除綁定 123456」：只解除這一位長輩',
   '・直接封鎖這個帳號，也會自動解除',
   '',
+  '▍隱私與免責',
+  '・傳「隱私」查看隱私說明與免責聲明',
+  '',
   '想再看一次，傳「說明」就好。',
 ].join('\n');
+const isApplyHelp = (t) => /^(申請|新增長輩|申請長輩|新增)$/.test(t);
 const isHelp = (t) => /^(說明|使用說明|幫助|help|\?|？|教學|怎麼用|如何使用|綁定|如何綁定|怎麼綁定|綁定說明|解除|如何解除|怎麼解除|解除說明)$/i.test(t);
 const HELP_QUICK = ['說明'];
 async function handleLine(events) {
@@ -412,7 +445,7 @@ async function handleLine(events) {
     if (!userId) continue;
     const mine = lineUsers.filter((u) => u.userId === userId && tenants.has(u.elderId));
     if (ev.type === 'follow') {
-      await lineReply(ev.replyToken, `歡迎使用用藥小幫手！\n\n${HELP_FULL}`, HELP_QUICK);
+      await lineReply(ev.replyToken, `歡迎使用用藥小幫手！\n\n${HELP_FULL}\n\n使用本服務（綁定或申請）即表示您同意隱私說明與免責聲明：\n${privacyUrl()}`, HELP_QUICK);
       continue;
     }
     // 封鎖或刪除官方帳號 → 自動解除所有綁定
@@ -423,9 +456,48 @@ async function handleLine(events) {
     if (ev.type !== 'message' || ev.message?.type !== 'text') continue;
     const t = String(ev.message.text || '').replace(/\s+/g, '');
 
+    if (/^(隱私|隱私權|隱私說明|隱私政策|免責|免責聲明|條款|使用條款|個資)$/.test(t)) {
+      await lineReply(ev.replyToken, PRIVACY_SHORT(), HELP_QUICK);
+      continue;
+    }
     if (isHelp(t)) {
       const bound = mine.map((u) => `・${label(tenants.get(u.elderId))}（${u.role === 'elder' ? '長輩本人' : '家屬'}）`);
       await lineReply(ev.replyToken, HELP_FULL + (bound.length ? `\n\n您目前綁定：\n${bound.join('\n')}` : '\n\n您目前還沒有綁定。'), HELP_QUICK);
+      continue;
+    }
+
+    // 管理者綁定：收到新申請時用 LINE 通知
+    const adminBind = t.match(/^綁定管理者(\d{8})$/);
+    if (adminBind) {
+      if (adminBind[1] !== fileCfg.adminLineCode) { await lineReply(ev.replyToken, '管理者綁定碼不正確。'); continue; }
+      if (!isAdminLine(userId)) { fileCfg.adminLineUsers.push(userId); saveAdminLine(); }
+      await lineReply(ev.replyToken, '已綁定為管理者。有人在 LINE 申請新增長輩時，會通知您到管理頁核准。\n不想再收管理通知，傳「解除管理者」。');
+      continue;
+    }
+    if (t === '解除管理者') {
+      fileCfg.adminLineUsers = fileCfg.adminLineUsers.filter((u) => u !== userId); saveAdminLine();
+      await lineReply(ev.replyToken, '已解除管理者通知。');
+      continue;
+    }
+
+    // 申請新增長輩：「申請 王家阿嬤」
+    if (isApplyHelp(t)) {
+      await lineReply(ev.replyToken, '要申請新增長輩，請傳「申請」加上長輩的代稱，例如：\n申請 王家阿嬤\n\n代稱會出現在通知上，請不要用全名。管理者核准後，會用 LINE 把綁定碼和 App 連結傳給您。', HELP_QUICK);
+      continue;
+    }
+    const apply = t.match(/^(?:申請|新增長輩|申請長輩)[:：]?(.{1,20})$/);
+    if (apply) {
+      const lbl = cleanLabel(apply[1]);
+      const mine2 = requests.filter((r) => r.userId === userId && r.status === 'pending');
+      if (mine2.length) { await lineReply(ev.replyToken, `您申請的「${mine2[0].label}」還在等管理者核准，核准後會用 LINE 通知您。`); continue; }
+      if (requests.filter((r) => r.status === 'pending').length >= 50) { await lineReply(ev.replyToken, '目前申請的人很多，請稍後再試。'); continue; }
+      const r = { id: 'r' + crypto.randomBytes(4).toString('hex'), userId, label: lbl, at: new Date().toISOString(), status: 'pending' };
+      requests.push(r);
+      requests = requests.slice(-300);
+      saveRequests();
+      console.log(`LINE 申請：新增長輩「${lbl}」`);
+      await lineReply(ev.replyToken, `已收到您的申請：「${lbl}」。\n管理者核准後，會用 LINE 把綁定碼和 App 連結傳給您，請稍候。\n\n送出申請即表示您已閱讀並同意隱私說明與免責聲明：\n${privacyUrl()}\n（為長輩申請時，請先向長輩說明並取得同意）`);
+      await Promise.all(fileCfg.adminLineUsers.map((to) => lineCall('/v2/bot/message/push', { to, messages: [lineText(`【新申請】有人申請新增長輩「${lbl}」\n請到管理頁核准：\n${cfg.publicUrl || ''}/admin`)] })));
       continue;
     }
 
@@ -440,7 +512,7 @@ async function handleLine(events) {
       saveLine();
       await lineReply(ev.replyToken, role === 'elder'
         ? '綁定成功！吃完藥可以回覆「我吃了」記錄，想看今天的狀況回覆「今天」。吃藥提醒會用手機的「用藥小幫手」App 通知您。'
-        : `綁定成功！${label(T)}漏服藥時，會用 LINE 通知您。\n照顧其他長輩、或想解除綁定，請傳「說明」。`, role === 'elder' ? ['我吃了', '今天', '說明'] : ['今天', '說明']);
+        : `綁定成功！${label(T)}漏服藥時，會用 LINE 通知您。\n照顧其他長輩、或想解除綁定，請傳「說明」；隱私說明與免責聲明請傳「隱私」。`, role === 'elder' ? ['我吃了', '今天', '說明'] : ['今天', '說明']);
       continue;
     }
 
@@ -461,7 +533,7 @@ async function handleLine(events) {
       }
       continue;
     }
-    if (!mine.length) { await lineReply(ev.replyToken, `請先綁定：\n${HELP_BIND}\n\n完整教學請傳「說明」。`, HELP_QUICK); continue; }
+    if (!mine.length) { await lineReply(ev.replyToken, `請先綁定：\n${HELP_BIND}\n\n還沒有綁定碼？傳「申請 長輩代稱」（例如：申請 王家阿嬤），管理者核准後會傳給您。\n完整教學請傳「說明」。`, HELP_QUICK); continue; }
 
     const asElder = mine.find((u) => u.role === 'elder');
     const elderT = asElder && tenants.get(asElder.elderId);
@@ -615,6 +687,15 @@ function serveStatic(req, res, pathname, url) {
       return res.end(JSON.stringify(m));
     } catch (e) { /* 讀不到就照一般檔案處理 */ }
   }
+  if (pathname === '/privacy' || pathname === '/privacy.html') {
+    try {
+      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+      const html = fs.readFileSync(path.join(PUBLIC_DIR, 'privacy.html'), 'utf8')
+        .replace(/\{\{OPERATOR\}\}/g, esc(cfg.operatorName)).replace(/\{\{CONTACT\}\}/g, esc(cfg.operatorContact));
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      return res.end(html);
+    } catch (e) { /* 讀不到就照一般檔案處理 */ }
+  }
   if (pathname === '/admin') pathname = '/admin.html';
   if (pathname === '/share') pathname = '/share.html';
   const rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
@@ -636,13 +717,47 @@ async function handleAdmin(req, res, p) {
   if (!safeEq(req.headers['x-admin-key'], cfg.adminKey)) return send(res, 401, { error: '管理密碼錯誤' });
   const base = baseUrl(req);
   if (p === '/api/admin/elders' && req.method === 'GET') {
-    return send(res, 200, { elders: [...tenants.values()].map((T) => elderSummary(T, base)), line: !!(cfg.lineToken && cfg.lineSecret) });
+    return send(res, 200, {
+      elders: [...tenants.values()].map((T) => elderSummary(T, base)),
+      line: !!(cfg.lineToken && cfg.lineSecret),
+      requests: requests.filter((r) => r.status === 'pending').map(({ id, label: l, at }) => ({ id, label: l, at })),
+      adminLine: { code: fileCfg.adminLineCode, bound: fileCfg.adminLineUsers.length },
+    });
   }
   if (p === '/api/admin/elders' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const T = createElder(body.label);
     console.log(`管理：新增長輩「${label(T)}」`);
     return send(res, 200, elderSummary(T, base));
+  }
+  const rq = p.match(/^\/api\/admin\/requests\/([\w-]+)$/);
+  if (rq && req.method === 'POST') {
+    const r = requests.find((x) => x.id === rq[1] && x.status === 'pending');
+    if (!r) return send(res, 404, { error: '找不到這筆申請（可能已處理）' });
+    const body = await readJsonBody(req);
+    if (body.action === 'approve') {
+      const T = createElder(body.label || r.label);
+      r.status = 'approved'; r.elderId = T.meta.id; r.doneAt = new Date().toISOString();
+      // 申請人自動綁定成這位長輩的家屬
+      lineUsers = lineUsers.filter((u) => !(u.userId === r.userId && u.elderId === T.meta.id));
+      lineUsers.push({ userId: r.userId, role: 'family', elderId: T.meta.id, at: new Date().toISOString() });
+      saveLine(); saveRequests();
+      const s2 = elderSummary(T, base);
+      const ok = await lineCall('/v2/bot/message/push', { to: r.userId, messages: [
+        lineText(`您申請的「${label(T)}」已經開通了！您已自動綁定為家屬，${label(T)}漏服藥時會用 LINE 通知您。\n\n綁定碼：${T.meta.bindCode}\n・長輩的 LINE 傳：綁定長輩 ${T.meta.bindCode}\n・其他家人的 LINE 傳：綁定家屬 ${T.meta.bindCode}`),
+        lineText(`【家屬版 App】用您的手機打開（Android 用 Chrome、iPhone 用 Safari），加入主畫面：\n${s2.links.family}\n\n第一次打開要設定「家庭密碼」（至少 8 個字，請記下來），家屬密碼預設 1234，請到設定改掉。`),
+        lineText(`【長輩版 App】用長輩的手機打開、加入主畫面，輸入同一組家庭密碼，再按「開啟手機通知」：\n${s2.links.elder}\n\n這兩個連結請只傳給家人，不要貼到群組。\n\n提醒：本服務是提醒工具，不能取代醫師、藥師指示，提醒也可能延遲。隱私說明與免責聲明：${privacyUrl()}`),
+      ] });
+      console.log(`管理：核准申請「${label(T)}」${ok ? '，已用 LINE 回傳綁定碼' : '（LINE 傳送失敗，請手動提供）'}`);
+      return send(res, 200, { ok: true, lineSent: ok, elder: s2 });
+    }
+    if (body.action === 'reject') {
+      r.status = 'rejected'; r.doneAt = new Date().toISOString(); saveRequests();
+      const msg = String(body.message || '').trim().slice(0, 200);
+      await lineCall('/v2/bot/message/push', { to: r.userId, messages: [lineText(`很抱歉，您申請的「${r.label}」沒有通過。${msg ? '\n原因：' + msg : ''}\n有問題可以直接在這裡留言。`)] });
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 400, { error: 'unknown action' });
   }
   const m = p.match(/^\/api\/admin\/elders\/([\w-]+)$/);
   const T = m && tenants.get(m[1]);

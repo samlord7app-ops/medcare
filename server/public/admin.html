@@ -60,7 +60,7 @@
 <body>
 <main>
   <h1>用藥小幫手管理頁</h1>
-  <p class="sub">新增長輩、取得每位長輩的連結與 LINE 綁定碼。這一頁只給管理者自己用，網址不要分享。</p>
+  <p class="sub">新增長輩、處理 LINE 申請、取得每位長輩的連結與 LINE 綁定碼。這一頁只給管理者自己用，網址不要分享。<a href="/privacy" target="_blank" rel="noopener">隱私說明與免責聲明</a></p>
 
   <div id="login" class="card" hidden>
     <div class="label">管理密碼</div>
@@ -76,6 +76,7 @@
       </div>
       <p class="sub" style="margin:8px 0 0">代稱會出現在家屬的通知和 LINE 漏服通知，請用代稱、不要用全名。藥名等資料由各家用自己的家庭密碼加密，連管理者也看不到。</p>
     </div>
+    <div id="requests"></div>
     <div id="lineNote"></div>
     <div id="list"></div>
   </div>
@@ -125,7 +126,40 @@
 
   function render(data) {
     $('login').hidden = true; $('app').hidden = false; $('error').innerHTML = '';
-    $('lineNote').innerHTML = data.line ? '' : '<div class="note card">LINE 尚未設定（Render 的 LINE_CHANNEL_SECRET／LINE_CHANNEL_ACCESS_TOKEN），漏服通知只會走手機通知。</div>';
+    $('lineNote').innerHTML = data.line
+      ? `<div class="card"><div class="label" style="margin-top:0">管理者 LINE 通知</div><div class="row"><span class="code">${esc(data.adminLine.code)}</span><button id="copyAdminBind">複製「綁定管理者」</button></div><p class="sub" style="margin:6px 0 0">用您自己的 LINE 對官方帳號傳「綁定管理者 ${esc(data.adminLine.code)}」，有人在 LINE 申請新增長輩時就會通知您。目前已綁定 ${data.adminLine.bound} 個管理者。這組碼請不要給別人。</p></div>`
+      : '<div class="note card">LINE 尚未設定（Render 的 LINE_CHANNEL_SECRET／LINE_CHANNEL_ACCESS_TOKEN），漏服通知只會走手機通知。</div>';
+    if (data.line) $('copyAdminBind').onclick = () => copy(`綁定管理者 ${data.adminLine.code}`, '「綁定管理者」');
+    // LINE 申請
+    const rq = $('requests'); rq.innerHTML = '';
+    if (data.requests && data.requests.length) {
+      const box = document.createElement('div');
+      box.className = 'card';
+      box.style.borderColor = 'var(--amber)';
+      box.innerHTML = `<div class="label" style="margin-top:0;color:var(--amber)">LINE 申請（${data.requests.length} 筆待處理）</div>`;
+      data.requests.forEach((r) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'border-top:1px solid var(--line);padding:12px 0';
+        row.innerHTML = `<div class="sub" style="margin:0 0 6px">${esc(new Date(r.at).toLocaleString('zh-TW'))} 申請</div>
+          <div class="row"><input data-f="label" maxlength="20" value="${esc(r.label)}" style="flex:1"><button class="primary" data-act="approve">核准</button><button class="danger" data-act="reject">婉拒</button></div>
+          <p class="sub" style="margin:6px 0 0">可以先改代稱再核准（例如加上家庭名稱、避免全名）。核准後會自動建立長輩、用 LINE 把綁定碼和連結傳給申請人，並把申請人綁成家屬。</p>`;
+        row.querySelector('[data-act=approve]').onclick = async (ev) => {
+          ev.target.disabled = true;
+          try {
+            const j = await api(`/api/admin/requests/${r.id}`, { method: 'POST', body: JSON.stringify({ action: 'approve', label: row.querySelector('[data-f=label]').value }) });
+            toast(j.lineSent ? '已核准，綁定碼和連結已用 LINE 傳給申請人' : '已核准，但 LINE 傳送失敗，請從下方卡片複製連結手動提供');
+            load();
+          } catch (e) { if (e.message !== '401') toast(e.message); ev.target.disabled = false; }
+        };
+        row.querySelector('[data-act=reject]').onclick = async () => {
+          const msg = prompt(`婉拒「${r.label}」的申請。要附上原因嗎？（可留空）`, '');
+          if (msg === null) return;
+          try { await api(`/api/admin/requests/${r.id}`, { method: 'POST', body: JSON.stringify({ action: 'reject', message: msg }) }); toast('已婉拒並用 LINE 通知'); load(); } catch (e) { if (e.message !== '401') toast(e.message); }
+        };
+        box.appendChild(row);
+      });
+      rq.appendChild(box);
+    }
     const list = $('list'); list.innerHTML = '';
     if (!data.elders.length) list.innerHTML = '<div class="card sub">還沒有長輩，請在上方新增。</div>';
     data.elders.forEach((e) => {
