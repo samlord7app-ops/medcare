@@ -38,7 +38,7 @@ async function enrich(p) {
   if (name && p.title) p.title = p.title.replace(/^長輩/, name);
   if ((p.kind === 'dose' || p.kind === 'late') && p.slot && cache && cache.slots && cache.slots[p.slot] && cache.slots[p.slot].text) {
     const s = cache.slots[p.slot];
-    p.body = `請吃：${s.text}。${s.water ? '記得配一杯溫開水。' : ''}`;
+    p.body = `${s.where ? `${s.where}。` : ''}請吃：${s.text}。${s.water ? '記得配一杯溫開水。' : ''}`;
   }
   if (p.enc) {
     const v = await decryptText(p.enc, ns);

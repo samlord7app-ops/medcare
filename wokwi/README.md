@@ -9,8 +9,11 @@
 
 | 輸入 | 應該看到 |
 |---|---|
-| `REMIND,noon` | 中午（藍）燈慢閃＋蜂鳴器嗶嗶 |
-| `LATE,noon` | 中午燈快閃＋紅燈 |
+| `REMIND,noon` | 中午（藍）燈閃（每 0.5 秒）＋蜂鳴器每秒嗶一聲 |
+| `REMIND,morning,pre` | 早上燈**快閃**：該吃**飯前**那一杯 |
+| `REMIND,morning,with` | 早上燈**慢閃**：該吃**隨餐**那一杯 |
+| `REMIND,morning,post` | 早上燈**恆亮**：該吃**飯後**那一杯 |
+| `LATE,noon` | 中午燈照上面的閃法＋紅燈快閃（再次提醒） |
 | `MISSED,noon` | 紅燈恆亮＋三聲長嗶 |
 | `REMIND,bedtime` | 睡前（紫）燈慢閃＋蜂鳴器嗶嗶 |
 | `CALL` | 早中晚睡前四顆燈輪流亮 |

@@ -36,6 +36,10 @@ color[] SLOT_COLORS = { #F59E0B, #0EA5E9, #6366F1, #8B5CF6 };
 String state = "IDLE";
 boolean refillOn = false;     // 需要補藥（和提醒狀態分開）        // IDLE / REMIND / LATE / MISSED / CALL / TAKEN
 int activeSlot = -1;
+String activePhase = "";      // pre 飯前（快閃）／with 隨餐（慢閃）／post 飯後（恆亮）；空白＝沒分杯
+String[] PHASE_KEYS = { "pre", "with", "post" };
+String[] PHASE_NAMES = { "飯前", "隨餐", "飯後" };
+color[] PHASE_COLORS = { #2563EB, #FACC15, #16A34A };
 int stateSince = 0;
 boolean appConnected = false;
 int lastAppMsg = -100000;
@@ -124,11 +128,16 @@ void applyState(String msg) {
   String cmd = parts[0];
   if (cmd.equals("REFILL")) { refillOn = parts.length > 1 && parts[1].equals("1"); return; }
   int slot = parts.length > 1 ? slotIndex(parts[1]) : -1;
-  if (cmd.equals("REMIND") || cmd.equals("LATE") || cmd.equals("MISSED")) { state = cmd; activeSlot = slot; }
+  if (cmd.equals("REMIND") || cmd.equals("LATE") || cmd.equals("MISSED")) { state = cmd; activeSlot = slot; activePhase = parts.length > 2 ? trim(parts[2]) : ""; }
   else if (cmd.equals("CALL")) { state = "CALL"; activeSlot = -1; }
   else if (cmd.equals("TAKEN")) { state = "TAKEN"; activeSlot = slot; }
   else if (cmd.equals("STOP")) { state = "IDLE"; activeSlot = -1; }
   stateSince = millis();
+}
+
+int phaseIndex(String key) {
+  for (int i = 0; i < PHASE_KEYS.length; i++) if (PHASE_KEYS[i].equals(key)) return i;
+  return -1;
 }
 
 int slotIndex(String key) {
@@ -149,7 +158,9 @@ void addLog(String s) {
 void draw() {
   background(#F1F5F9);
   if (state.equals("TAKEN") && millis() - stateSince > 3000) { state = "IDLE"; activeSlot = -1; }
-  boolean blink = (millis() / (state.equals("LATE") ? 250 : 500)) % 2 == 0;
+  // 和 Arduino 一樣：飯前快閃、隨餐慢閃、飯後恆亮
+  int ph = phaseIndex(activePhase);
+  boolean blink = ph == 2 ? true : (millis() / (ph == 0 ? 150 : ph == 1 ? 800 : (state.equals("LATE") ? 250 : 500))) % 2 == 0;
 
   // 標題列
   fill(#0F172A); noStroke(); rect(0, 0, width, 64);
@@ -183,6 +194,12 @@ void draw() {
     fill(active && blink && !state.equals("MISSED") && !state.equals("TAKEN") ? 255 : c);
     textSize(40); textAlign(CENTER, CENTER);
     text(SLOT_NAMES[i], x + boxW / 2, y0 + boxH / 2);
+    // 這一杯是飯前／隨餐／飯後
+    if (i == activeSlot && ph >= 0 && (state.equals("REMIND") || state.equals("LATE"))) {
+      fill(PHASE_COLORS[ph]); rect(x + 16, y0 + boxH - 46, boxW - 32, 32, 10);
+      fill(ph == 1 ? #422006 : 255); textSize(18);
+      text(PHASE_NAMES[ph], x + boxW / 2, y0 + boxH - 30);
+    }
   }
 
   // 紀錄
@@ -204,7 +221,8 @@ void draw() {
 }
 
 String stateText() {
-  String slot = activeSlot >= 0 ? SLOT_NAMES[activeSlot] : "";
+  int ph = phaseIndex(activePhase);
+  String slot = (activeSlot >= 0 ? SLOT_NAMES[activeSlot] : "") + (ph >= 0 && !state.equals("MISSED") ? "・" + PHASE_NAMES[ph] : "");
   if (state.equals("REMIND")) return slot + "吃藥時間到了";
   if (state.equals("LATE")) return slot + "的藥還沒吃（再次提醒）";
   if (state.equals("MISSED")) return slot + "的藥漏服，已通知家屬";

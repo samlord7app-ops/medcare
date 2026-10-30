@@ -96,17 +96,59 @@ const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(3
 // 有設定服用期間（處方箋天數）的藥，只在期間內提醒
 const medActive = (m, day = dateKey()) => (!m.startDate || day >= m.startDate) && (!m.endDate || day <= m.endDate);
 const medsForSlot = (meds, k, day = dateKey()) => (meds || []).filter((m) => (m.slots || []).includes(k) && medActive(m, day));
+// ---------- 飯前／隨餐／飯後（與 App.jsx 相同規則）----------
+// 時段時間是「用餐時間」；同一餐有不同時機的藥時分成好幾杯，每一杯各自提醒、記錄
+//   只有一種時機：key 就是時段（'morning'）；分杯：'morning.pre'、'morning.with'、'morning.post'
+const DEFAULT_SLOT_TIMES = { morning: '08:00', noon: '12:30', evening: '18:30', bedtime: '21:30' };
+const PHASES = [{ key: 'pre', label: '飯前' }, { key: 'with', label: '隨餐' }, { key: 'post', label: '飯後' }];
+const phaseOf = (k) => PHASES.find((p) => p.key === k);
+const MEAL_NAME = { morning: '早餐', noon: '午餐', evening: '晚餐' };
+const PHASE_OF_MEAL = { 飯前: 'pre', 隨餐: 'with', 飯後: 'post' };
+const minToHM = (n) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+const doseTime = (settings, slotKey, phase) => {
+  const meal = toMin(settings?.slots?.[slotKey] || DEFAULT_SLOT_TIMES[slotKey]);
+  const off = phase === 'pre' ? -Number(settings?.preMin ?? 30) : phase === 'post' ? Number(settings?.postMin ?? 30) : 0;
+  return minToHM(Math.max(0, Math.min(1439, meal + off)));
+};
+function dosesForSlot(d, slotKey, day = dateKey()) {
+  const list = medsForSlot(d.meds || [], slotKey, day);
+  if (!list.length) return [];
+  const by = { pre: [], with: [], post: [] };
+  const any = [];
+  list.forEach((m) => { const p = slotKey === 'bedtime' ? null : PHASE_OF_MEAL[m.meal]; if (p) by[p].push(m); else any.push(m); });
+  const present = PHASES.map((p) => p.key).filter((k) => by[k].length);
+  if (!present.length) return [{ key: slotKey, slot: slotKey, phase: null, meds: any, idx: 0, count: 1, time: doseTime(d.settings, slotKey, null) }];
+  by[present[present.length - 1]].push(...any);
+  const multi = present.length > 1;
+  return present.map((k, i) => ({ key: multi ? `${slotKey}.${k}` : slotKey, slot: slotKey, phase: k, meds: by[k], idx: i, count: present.length, time: doseTime(d.settings, slotKey, k) }));
+}
+const allDoses = (d, day = dateKey()) => SLOTS.flatMap((s) => dosesForSlot(d, s.key, day));
+const doseRec = (logs, day, dose) => logs?.[day]?.[dose.key] || (dose.key !== dose.slot ? logs?.[day]?.[dose.slot] : undefined);
+const keySlot = (key) => String(key || '').split('.')[0];
+const doseLabel = (x) => `${slotOf(x.slot)?.label || ''}${x.phase ? phaseOf(x.phase).label : ''}`;   // 例：早上飯前
+const cupWhere = (x) => (!x || x.count < 2 ? '' : x.count === 2 ? (x.idx === 0 ? '前面那一杯' : '後面那一杯') : ['最前面那一杯', '中間那一杯', '最裡面那一杯'][x.idx]);
+const resolved = (r) => r && (r.status === 'taken' || r.status === 'missed');
+// 只給時段（家屬附時段的提醒、舊版通知）→ 換成這個時段現在該吃的那一杯
+function resolveDoseKey(d, key, now = new Date()) {
+  const day = dateKey(now);
+  const doses = allDoses(d, day);
+  if (doses.some((x) => x.key === key)) return key;
+  const open = doses.filter((x) => x.slot === keySlot(key) && !resolved(doseRec(d.logs, day, x)));
+  if (!open.length) return null;
+  const passed = open.filter((x) => toMin(x.time) <= nowMin(now));
+  return (passed.length ? passed[passed.length - 1] : open[0]).key;
+}
 // ---------- 端對端加密：只收加密過的資料，並且只留下排程需要的欄位 ----------
 const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
 const isStr = (v, max = 5e6) => typeof v === 'string' && v.length > 0 && v.length < max;
 function sanitizeWire(d) {
   if (!d || typeof d !== 'object' || !isStr(d.enc) || !d.e2e || !isStr(d.e2e.salt, 200) || !isStr(d.e2e.check, 500)) return null;
-  const settings = pickKeys(d.settings || {}, ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'refillAlertDays', 'pillbox', 'hwEnabled']);
+  const settings = pickKeys(d.settings || {}, ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled']);
   if (settings.pillbox) settings.pillbox = pickKeys(settings.pillbox, ['enabled', 'days', 'lastRefill', 'alertBefore']);
   return {
     version: d.version,
     settings,
-    meds: (Array.isArray(d.meds) ? d.meds : []).map((m) => pickKeys(m, ['id', 'slots', 'startDate', 'endDate'])),
+    meds: (Array.isArray(d.meds) ? d.meds : []).map((m) => pickKeys(m, ['id', 'slots', 'meal', 'startDate', 'endDate'])).map((m) => (m.meal && !['飯前', '隨餐', '飯後', '睡前', '不限'].includes(m.meal) ? { ...m, meal: '' } : m)),
     logs: d.logs && typeof d.logs === 'object' ? d.logs : {},
     events: (Array.isArray(d.events) ? d.events : []).slice(0, 200).map((e) => pickKeys(e, ['id', 'type', 'slot', 'at', 'source', 'key', 'enc'])),
     calls: (Array.isArray(d.calls) ? d.calls : []).slice(0, 200).map((c) => pickKeys(c, ['id', 'at', 'slot', 'ack', 'ackAt', 'took', 'enc'])),
@@ -278,34 +320,58 @@ async function notify(T, role, n, opt = {}) {
 }
 
 // ---------- 服藥記錄 ----------
-// 找「現在該吃」的時段：已到時間且未記錄的時段中最近的一個；都沒有就找 60 分鐘內快到的
-function findDueSlot(d, now = new Date(), earlyMin = 60) {
+// 找「現在該吃」的那一杯：已到時間且未記錄的之中最近的一個；都沒有就找 60 分鐘內快到的
+function findDueDose(d, now = new Date(), earlyMin = 60) {
   if (!d?.settings) return undefined;
   const k = dateKey(now);
   const nm = nowMin(now);
-  const open = SLOTS.filter((s) => {
-    if (!medsForSlot(d.meds, s.key).length) return false;
-    const st = d.logs?.[k]?.[s.key]?.status;
-    if (st === 'taken' || st === 'missed') return false;
-    const due = toMin(d.settings.slots[s.key]);
+  const open = allDoses(d, k).filter((x) => {
+    if (resolved(doseRec(d.logs, k, x))) return false;
+    const due = toMin(x.time);
     const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
     return !(d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000 && due <= nm);
-  }).map((s) => ({ s, due: toMin(d.settings.slots[s.key]) }));
-  const passed = open.filter((x) => x.due <= nm).sort((a, b) => b.due - a.due)[0];
-  if (passed) return passed.s;
-  const soon = open.filter((x) => x.due - nm <= earlyMin).sort((a, b) => a.due - b.due)[0];
-  return soon ? soon.s : undefined;
+  }).map((x) => ({ x, due: toMin(x.time) }));
+  const passed = open.filter((o) => o.due <= nm).sort((a, b) => b.due - a.due)[0];
+  if (passed) return passed.x;
+  const soon = open.filter((o) => o.due - nm <= earlyMin).sort((a, b) => a.due - b.due)[0];
+  return soon ? soon.x : undefined;
 }
 
-function markTaken(T, slotKey, source) {
+function markTaken(T, key0, source) {
   const k = dateKey();
-  if (!T.store.data || T.store.data.logs?.[k]?.[slotKey]?.status === 'taken') return false;
-  commit(T, (d) => ({
-    ...d,
-    logs: { ...d.logs, [k]: { ...(d.logs?.[k] || {}), [slotKey]: { status: 'taken', at: new Date().toISOString(), source } } },
-    events: addEvent(d.events, { type: 'taken', slot: slotKey, source }),
+  const d = T.store.data;
+  if (!d) return false;
+  const key = resolveDoseKey(d, key0);
+  if (!key || d.logs?.[k]?.[key]?.status === 'taken') return false;
+  commit(T, (dd) => ({
+    ...dd,
+    logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [key]: { status: 'taken', at: new Date().toISOString(), source } } },
+    events: addEvent(dd.events, { type: 'taken', slot: key, source }),
   }));
-  return true;
+  return key;
+}
+
+// LINE 漏服通知：同一餐（飯前、隨餐、飯後）合併成一則。等這一餐每一杯都有結果（吃了或漏服）才發，
+// 漏服紀錄上記 line: 'pending' → 發完改成 'sent'，伺服器重開也不會重發
+async function lineMissedSummary(T, k) {
+  const d = T.store.data;
+  for (const s of SLOTS) {
+    const doses = dosesForSlot(d, s.key, k);
+    if (!doses.length) continue;
+    const recs = doses.map((x) => doseRec(d.logs, k, x));
+    if (!recs.every(resolved)) continue;
+    const missed = doses.filter((x, i) => recs[i].status === 'missed');
+    // 只處理這版排程標記為「待發 LINE」的漏服（舊版已經發過的不會重發）
+    if (!missed.some((x) => d.logs?.[k]?.[x.key]?.line === 'pending')) continue;
+    const parts = doses.map((x, i) => `${x.phase ? phaseOf(x.phase).label : s.label} ${x.time}：${recs[i].status === 'taken' ? '已吃' : '未吃'}`);
+    commit(T, (dd) => ({
+      ...dd,
+      logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), ...Object.fromEntries(missed.filter((x) => dd.logs?.[k]?.[x.key]).map((x) => [x.key, { ...dd.logs[k][x.key], line: 'sent' }])) } },
+    }));
+    const line = `【漏服通知】${label(T)}\n${s.label}的藥超過 ${d.settings.graceMin} 分鐘仍未服用：\n${parts.join('\n')}\n請關心一下，要不要補吃請先問醫師或藥師。`;
+    await lineTo(T, 'family', line);
+    console.log(`LINE 漏服通知 ${label(T)} ${s.label}（合併 ${doses.length} 杯）`);
+  }
 }
 
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
@@ -318,51 +384,51 @@ async function tick(T) {
   if (T.dayState.date !== k) T.dayState = { date: k, slots: {} };
   // 補藥：伺服器看不到庫存與領藥日，改由手機判斷後送出 refill 事件（見 onClientChange）
 
-  for (const s of SLOTS) {
-    const meds = medsForSlot(d.meds, s.key);
-    if (!meds.length) continue;
-    const rec = T.store.data.logs?.[k]?.[s.key];
-    if (rec && (rec.status === 'taken' || rec.status === 'missed')) continue;
-    const time = d.settings.slots[s.key];
+  for (const x of allDoses(d, k)) {
+    const rec = doseRec(T.store.data.logs, k, x);
+    if (resolved(rec)) continue;
+    const time = x.time;
     const due = toMin(time);
     if (nm < due) continue;
     const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
     if (d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000) continue;
-    const st = T.dayState.slots[s.key] || (T.dayState.slots[s.key] = { count: 0, last: 0, lateSent: false });
+    const st = T.dayState.slots[x.key] || (T.dayState.slots[x.key] = { count: 0, last: 0, lateSent: false });
+    const what = doseLabel(x);
 
-    // 超過寬限時間 → 漏服：手機通知＋LINE 通知家屬（唯一會發 LINE 的情況）
+    // 超過寬限時間 → 漏服：手機通知家屬（LINE 等這一餐都有結果再合併發一則，見 lineMissedSummary）
     if (nm >= due + Number(d.settings.graceMin || 30)) {
       commit(T, (dd) => ({
         ...dd,
-        logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [s.key]: { status: 'missed', at: now.toISOString() } } },
-        events: addEvent(dd.events, { type: 'missed', slot: s.key }),
+        logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [x.key]: { status: 'missed', at: now.toISOString(), line: 'pending' } } },
+        events: addEvent(dd.events, { type: 'missed', slot: x.key }),
       }));
-      await notify(T, 'family', { title: `${label(T)}${s.label}的藥漏服`, body: `${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。`, kind: 'missed', slot: s.key, tag: `missed-${k}-${s.key}` },
-        { line: `【漏服通知】${label(T)}\n${s.label} ${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。\n請關心一下，要不要補吃請先問醫師或藥師。` });
-      await notify(T, 'elder', { title: `${s.label}的藥還沒吃`, body: '已經通知家人。要不要補吃，請先問家人或藥師。', kind: 'missed', slot: s.key, tag: `dose-${k}-${s.key}` });
+      await notify(T, 'family', { title: `${label(T)}${what}的藥漏服`, body: `${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。`, kind: 'missed', slot: x.key, tag: `missed-${k}-${x.key}` });
+      await notify(T, 'elder', { title: `${what}的藥還沒吃`, body: '已經通知家人。要不要補吃，請先問家人或藥師。', kind: 'missed', slot: x.key, tag: `dose-${k}-${x.key}` });
       continue;
     }
 
-    const sn = d.snooze?.[s.key];
+    const sn = d.snooze?.[x.key];
     if (sn && sn.date === k && sn.until > now.getTime()) continue;
     const interval = Number(d.settings.repeatMin || 5) * 60000;
     if (st.count === 0 || now.getTime() - st.last >= interval) {
       st.count += 1;
       st.last = now.getTime();
       const late = st.count > 1;
+      const where = x.count > 1 ? `藥盒${slotOf(x.slot).label}格${cupWhere(x)}，` : '';
       // 藥名在手機上才補上（sw.js 讀手機本機資料）；每日提醒只走手機推播，不發 LINE
       await notify(T, 'elder', {
-        title: late ? `${s.label}的藥還沒吃喔（第 ${st.count} 次提醒）` : `長輩，${s.label}吃藥時間到了`,
-        body: `${s.label}有 ${meds.length} 種藥要吃，打開 App 看要吃哪些。`,
-        kind: late ? 'late' : 'dose', slot: s.key, tag: `dose-${k}-${s.key}`,
+        title: late ? `${what}的藥還沒吃喔（第 ${st.count} 次提醒）` : `長輩，${what}的藥時間到了`,
+        body: `${where}有 ${x.meds.length} 種藥要吃，打開 App 看要吃哪些。`,
+        kind: late ? 'late' : 'dose', slot: x.key, tag: `dose-${k}-${x.key}`,
       });
       if (late && !st.lateSent) {
         st.lateSent = true;
-        commit(T, (dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: s.key }) }));
-        await notify(T, 'family', { title: `${label(T)}${s.label}的藥還沒吃`, body: `${time} 的藥時間已到，尚未服用，已再次提醒。`, kind: 'info', tag: `late-${k}-${s.key}` });
+        commit(T, (dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: x.key }) }));
+        await notify(T, 'family', { title: `${label(T)}${what}的藥還沒吃`, body: `${time} 的藥時間已到，尚未服用，已再次提醒。`, kind: 'info', tag: `late-${k}-${x.key}` });
       }
     }
   }
+  await lineMissedSummary(T, k);
 }
 
 // 客戶端改了資料 → 找出需要通知的變化（都只走手機推播）
@@ -398,10 +464,10 @@ function todaySummary(T) {
   const d = T.store.data;
   if (!d?.settings) return '尚無資料';
   const k = dateKey();
-  const lines = SLOTS.filter((s) => medsForSlot(d.meds, s.key).length).map((s) => {
-    const r = d.logs?.[k]?.[s.key];
-    const st = r?.status === 'taken' ? `已服用 ${fmtTime(r.at)}` : r?.status === 'missed' ? '漏服' : nowMin() >= toMin(d.settings.slots[s.key]) ? '尚未服用' : '還沒到';
-    return `${s.label} ${d.settings.slots[s.key]}：${st}`;
+  const lines = allDoses(d, k).map((x) => {
+    const r = doseRec(d.logs, k, x);
+    const st = r?.status === 'taken' ? `已服用 ${fmtTime(r.at)}` : r?.status === 'missed' ? '漏服' : nowMin() >= toMin(x.time) ? '尚未服用' : '還沒到';
+    return `${doseLabel(x)} ${x.time}：${st}`;
   });
   return lines.length ? lines.join('\n') : '今天沒有要吃的藥';
 }
@@ -547,8 +613,13 @@ async function handleLine(events) {
       if (!elderT) { await lineReply(ev.replyToken, '「我吃了」要由長輩的 LINE 傳送喔。'); continue; }
       const pending = (elderT.store.data?.calls || []).find((x) => !x.ack && x.slot);
       if (pending) ackCall(elderT, pending.id, true);
-      const s = pending ? slotOf(pending.slot) : findDueSlot(elderT.store.data);
-      if (s && (pending || markTaken(elderT, s.key, 'line'))) await lineReply(ev.replyToken, `好的，已經記錄${s.label}的藥了。`);
+      const dd = elderT.store.data;
+      const x0 = pending ? null : findDueDose(dd);
+      const before = pending ? resolveDoseKey(dd, pending.slot) : x0 && x0.key;
+      if (pending) ackCall(elderT, pending.id, true);   // 會順便記錄那一杯
+      const key = pending ? before : x0 && markTaken(elderT, x0.key, 'line');
+      const x = key && allDoses(elderT.store.data).find((y) => y.key === key);
+      if (x) await lineReply(ev.replyToken, `好的，已經記錄${doseLabel(x)}的藥了。`);
       else await lineReply(ev.replyToken, '現在沒有需要吃的藥喔。');
     } else if (t === '知道了') {
       const c = elderT ? ackCall(elderT, null, false) : null;
@@ -963,7 +1034,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const pending = body.callId ? (T.store.data?.calls || []).find((c) => c.id === body.callId && !c.ack) : null;
       if (pending) { ackCall(T, pending.id, false); }
-      const ok = slotOf(body.slot) ? markTaken(T, body.slot, body.source || 'notification') : false;
+      const ok = slotOf(keySlot(body.slot)) ? !!markTaken(T, String(body.slot), body.source || 'notification') : false;
       return send(res, 200, { ok });
     }
     if (p === '/api/ack' && req.method === 'POST') {

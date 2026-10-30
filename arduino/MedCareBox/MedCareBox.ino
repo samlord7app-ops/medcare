@@ -1,8 +1,11 @@
 /*
  * MedCareBox.ino — 用藥小幫手 Arduino 藥盒
  * 由 Processing（MedCareBridge）透過序列埠 9600 bps 傳入指令，一行一個：
- *   REMIND,morning|noon|evening|bedtime   時間到：該時段 LED 閃爍＋蜂鳴器
- *   LATE,<slot>                   未服用再次提醒：閃得更快＋紅燈
+ *   REMIND,<slot>,<phase>         時間到：該時段 LED 亮＋蜂鳴器
+ *                                 slot：morning|noon|evening|bedtime
+ *                                 phase（可省略）：pre 飯前＝快閃、with 隨餐＝慢閃、post 飯後＝恆亮
+ *                                 （同一格分小藥杯時，看燈的閃法就知道該吃哪一杯）
+ *   LATE,<slot>,<phase>           未服用再次提醒：同上的燈＋紅燈閃
  *   MISSED,<slot>                 判定漏服：紅燈恆亮＋三聲長嗶
  *   CALL                          家屬手動提醒：早中晚睡前四顆燈輪流亮＋雙響
  *   TAKEN,<slot>                  已服用：綠燈亮 3 秒
@@ -40,6 +43,12 @@ const unsigned long SOUND_LIMIT_MS = 60000;  // 單次提醒最多響 60 秒（A
 enum Mode { IDLE, REMIND, LATE, MISSED, CALL, DONE };
 Mode mode = IDLE;
 int slotPin = -1;
+// 飯前／隨餐／飯後：決定時段燈的閃法
+enum Phase { PH_NONE, PH_PRE, PH_WITH, PH_POST };
+Phase phase = PH_NONE;
+unsigned long lastBeep = 0;
+unsigned long lastAlert = 0;
+bool alertOn = false;
 unsigned long modeStart = 0;
 unsigned long lastToggle = 0;
 bool blinkOn = false;
@@ -81,6 +90,9 @@ void setMode(Mode m, int pin) {
   slotPin = pin;
   modeStart = millis();
   lastToggle = 0;
+  lastBeep = 0;
+  lastAlert = 0;
+  alertOn = false;
   blinkOn = false;
   chaseIndex = 0;
 
@@ -102,9 +114,15 @@ void handleCommand(String line) {
   int comma = line.indexOf(',');
   String cmd = comma >= 0 ? line.substring(0, comma) : line;
   String arg = comma >= 0 ? line.substring(comma + 1) : "";
+  // 第三個欄位：飯前 pre／隨餐 with／飯後 post（舊版 App 沒有這欄）
+  String ph = "";
+  int comma2 = arg.indexOf(',');
+  if (comma2 >= 0) { ph = arg.substring(comma2 + 1); arg = arg.substring(0, comma2); }
+  ph.trim();
+  Phase p = ph == "pre" ? PH_PRE : ph == "with" ? PH_WITH : ph == "post" ? PH_POST : PH_NONE;
 
-  if (cmd == "REMIND") setMode(REMIND, slotToPin(arg));
-  else if (cmd == "LATE") setMode(LATE, slotToPin(arg));
+  if (cmd == "REMIND") { setMode(REMIND, slotToPin(arg)); phase = p; }
+  else if (cmd == "LATE") { setMode(LATE, slotToPin(arg)); phase = p; }
   else if (cmd == "MISSED") setMode(MISSED, slotToPin(arg));
   else if (cmd == "CALL") setMode(CALL, -1);
   else if (cmd == "TAKEN") setMode(DONE, -1);
@@ -116,6 +134,8 @@ void handleCommand(String line) {
   }
 }
 
+void updateSlotLed(unsigned long now);
+
 void updateOutputs() {
   unsigned long now = millis();
   unsigned long elapsed = now - modeStart;
@@ -123,23 +143,19 @@ void updateOutputs() {
 
   switch (mode) {
     case REMIND:
-      // 慢閃：0.5 秒亮 / 0.5 秒暗，每次亮起嗶一聲
-      if (now - lastToggle >= 500) {
-        lastToggle = now;
-        blinkOn = !blinkOn;
-        if (slotPin >= 0) digitalWrite(slotPin, blinkOn);
-        if (blinkOn && soundOn) tone(PIN_BUZZER, 880, 200);
-      }
-      break;
-
     case LATE:
-      // 快閃＋紅燈，兩聲短嗶
-      if (now - lastToggle >= 250) {
-        lastToggle = now;
-        blinkOn = !blinkOn;
-        if (slotPin >= 0) digitalWrite(slotPin, blinkOn);
-        digitalWrite(PIN_LED_ALERT, blinkOn);
-        if (blinkOn && soundOn) tone(PIN_BUZZER, 988, 120);
+      // 時段燈：飯前快閃（0.15 秒）、隨餐慢閃（0.8 秒）、飯後恆亮；沒分杯維持 0.5 秒閃
+      updateSlotLed(now);
+      // 每秒嗶一聲（再次提醒的音比較高）
+      if (soundOn && now - lastBeep >= 1000) {
+        lastBeep = now;
+        tone(PIN_BUZZER, mode == LATE ? 988 : 880, mode == LATE ? 120 : 200);
+      }
+      // 再次提醒：紅燈另外閃
+      if (mode == LATE && now - lastAlert >= 250) {
+        lastAlert = now;
+        alertOn = !alertOn;
+        digitalWrite(PIN_LED_ALERT, alertOn);
       }
       break;
 
@@ -161,6 +177,17 @@ void updateOutputs() {
 
     default:
       break;
+  }
+}
+
+void updateSlotLed(unsigned long now) {
+  if (slotPin < 0) return;
+  if (phase == PH_POST) { digitalWrite(slotPin, HIGH); return; }
+  unsigned long period = phase == PH_PRE ? 150 : phase == PH_WITH ? 800 : 500;
+  if (now - lastToggle >= period) {
+    lastToggle = now;
+    blinkOn = !blinkOn;
+    digitalWrite(slotPin, blinkOn);
   }
 }
 
