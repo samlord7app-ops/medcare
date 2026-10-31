@@ -55,9 +55,10 @@ self.addEventListener('push', (event) => {
   try { p = event.data ? event.data.json() : {}; } catch (e) { p = { title: '用藥小幫手', body: event.data ? event.data.text() : '' }; }
   event.waitUntil((async () => {
     p = await enrich(p).catch(() => p);
-    // App 正開在畫面上時，App 自己會全螢幕提醒，就不重複跳通知
-    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (['dose', 'late', 'call'].includes(p.kind) && wins.some((w) => w.focused && w.visibilityState === 'visible')) return;
+    // 吃藥提醒一律跳通知（含聲音、震動）。
+    // 以前「App 開著就不跳」：但 iPhone／部分 Android 在 App 退到背景或螢幕鎖住時，
+    // 仍會回報 App「在畫面上」，結果提醒被吞掉，只看得到後來的漏服通知。
+    // 現在一律顯示；長輩在 App 裡按「我吃了」時，App 會把這則通知收掉。
 
     const actions = [];
     if ((p.kind === 'dose' || p.kind === 'late' || (p.kind === 'call' && p.slot)) && p.slot) actions.push({ action: 'taken', title: '我吃了' });
@@ -67,6 +68,7 @@ self.addEventListener('push', (event) => {
       tag: p.tag || undefined,
       renotify: !!p.tag,
       requireInteraction: p.kind !== 'info',
+      silent: false,
       vibrate: [400, 150, 400, 150, 800],
       icon: 'icon-192.png',
       badge: 'icon-192.png',

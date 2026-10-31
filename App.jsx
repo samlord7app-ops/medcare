@@ -312,6 +312,15 @@ const speak = (text) => {
   window.speechSynthesis.speak(utterance);
 };
 const stopSpeech = () => { try { window.speechSynthesis?.cancel(); } catch (e) {} };
+// 吃過了：把通知欄裡這一杯的提醒收掉（伺服器送的通知 tag 是 dose-日期-key）
+const closeDoseNotices = (key) => {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.getRegistration().then((r) => r && r.getNotifications()).then((list) => {
+      (list || []).filter((n) => n.tag === `dose-${dateKey()}-${key}` || n.tag === `dose-${dateKey()}-${keySlot(key)}`).forEach((n) => n.close());
+    }).catch(() => {});
+  } catch (e) {}
+};
 
 // 系統通知（App 通知）
 const pushNotification = (title, body) => {
@@ -821,6 +830,23 @@ const PushCard = ({ push, big = false, role }) => {
   );
 };
 
+// 開好手機通知之後：提醒長輩手機要在「響鈴」模式、通知音量要打開（網頁讀不到也改不了手機音量）
+const SoundTipCard = ({ onDone }) => (
+  <div className="rounded-[1.5rem] p-5 bg-amber-50 border-2 border-amber-300 space-y-3">
+    <div className="text-2xl font-black text-amber-900 flex items-center gap-2"><VolumeIcon className="w-8 h-8" />最後一步：打開手機的提醒聲音</div>
+    <p className="text-xl text-amber-900">請把手機設成「<b>響鈴</b>」，並把「<b>通知</b>」音量打開，不然吃藥時間到只會震動、不會響。</p>
+    <div className="bg-white rounded-2xl p-4 text-lg text-gray-800 space-y-2">
+      <div><b>🤖 Android（OPPO 等）</b></div>
+      <div>按一下手機側邊的「音量鍵」→ 點音量條旁邊的「⋯」或齒輪 → 上面選「響鈴」（不要選「震動」或「靜音」）→ 把「通知」和「鈴聲」往右拉到一半以上</div>
+      <div className="text-base text-gray-500">也可以從「設定」→「聲音與震動」進去調</div>
+      <div className="pt-1"><b>🍎 iPhone</b></div>
+      <div>手機左側的小開關撥到看不到橘色的那一邊 →「設定」→「聲音與觸覺」→ 把「鈴聲與提示」音量拉大</div>
+      <div className="pt-1 text-base text-gray-600">另外請確認「勿擾模式」是關的。</div>
+    </div>
+    <button onClick={onDone} className="w-full bg-amber-500 text-white text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all">我打開了</button>
+  </div>
+);
+
 // ---------- 硬體：WebSocket ⇄ Processing ⇄ Arduino ----------
 function useHardware(enabled, url, onMessage) {
   const [status, setStatus] = useState('off');
@@ -1187,6 +1213,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000); };
 
+  const [soundTipOk, setSoundTipOk] = useState(() => lsGet('sound-tip-ok') === '1');
   // ---- 靜音：只存在這支手機（長輩在外面不方便出聲時用），隨時可以切回來 ----
   const [muted, setMuted] = useState(() => lsGet('elder-mute') === '1');
   SOUND.muted = muted;
@@ -1212,6 +1239,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
       events: addEvent(d.events, { type: 'taken', slot: key, source }),
     }));
     hwRef.current?.(`TAKEN,${hwSlot(keySlot(key))}`);
+    closeDoseNotices(key);
     setAlarm((a) => (a && (a.slot === key || a.slot === key0) ? null : a));
     triggerAudio('好的，已經幫您記錄了。', 1);
   }, [update]); // eslint-disable-line
@@ -1397,6 +1425,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
       const after = r?.status;
       if (before === after) return;
       if (after === 'taken') {
+        closeDoseNotices(x.key);
         setAlarm((a) => (a && a.slot === x.key && a.kind !== 'call' ? null : a));
         if (!['app', 'arduino', 'pillbox'].includes(r.source)) hwRef.current?.(`TAKEN,${hwSlot(x.slot)}`);
       }
@@ -1476,6 +1505,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
         {tab === 'today' && (
           <>
             {serverMode && <PushCard push={push} big role="elder" />}
+            {serverMode && push.status === 'on' && !soundTipOk && <SoundTipCard onDone={() => { lsSet('sound-tip-ok', '1'); setSoundTipOk(true); }} />}
             {refillList.some((r) => r.type !== 'pickup') && (
               <div className="rounded-[1.5rem] bg-yellow-100 border-2 border-yellow-300 p-5">
                 <div className="text-2xl font-black text-yellow-900 flex items-center gap-2"><PillIcon className="w-8 h-8" />藥快吃完了</div>
@@ -2203,7 +2233,7 @@ const MedEditor = ({ med, onSave, onClose }) => {
 
 // 家屬「補藥」：記錄這次補了幾顆、下次領藥日
 // 家屬總覽：點某個時段，看這一餐要吃哪些藥
-const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds }) => {
+const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds, onAsk }) => {
   const s = slotOf(slotKey);
   const doses = dosesForSlot(data, slotKey);
   const meds = doses.flatMap((x) => x.meds);
@@ -2229,6 +2259,7 @@ const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds }) 
         {m.endDate && <span className="text-blue-600 font-bold">吃到 {mdText(m.endDate)}</span>}
         <span className="flex-1" />
         <button onClick={() => onRefill(m)} className="px-2.5 py-1 rounded-lg bg-yellow-100 text-yellow-900 font-bold">補藥</button>
+        {onAsk && <button onClick={() => onAsk(m)} className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold flex items-center gap-1"><SearchIcon className="w-4 h-4" />查詢</button>}
         <button onClick={() => onEdit(m)} className="px-2.5 py-1 rounded-lg bg-gray-100 text-gray-700 font-bold flex items-center gap-1"><EditIcon className="w-4 h-4" />編輯</button>
       </div>
     </div>
@@ -2369,6 +2400,8 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const [rxOpen, setRxOpen] = useState(false);
   const [refilling, setRefilling] = useState(null);
   const [slotView, setSlotView] = useState(null);   // 總覽點某個時段，看這一餐的藥
+  const [askPreset, setAskPreset] = useState(null);   // 從藥品點「查詢」→ 查詢頁自動帶入藥名
+  const askMed = (m) => { setAskPreset({ drug: m.name, t: Date.now() }); setSlotView(null); setTab('search'); window.scrollTo(0, 0); };
   const [callText, setCallText] = useState(CALL_PRESETS[0]);
   const [callSlot, setCallSlot] = useState('');
   const [toast, setToast] = useState('');
@@ -2528,7 +2561,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
     <div className="min-h-screen bg-slate-100 pb-28">
       <Toast msg={toast} />
       {editing && <MedEditor med={editing} onSave={saveMed} onClose={() => setEditing(null)} />}
-      {slotView && <SlotMedsDialog slotKey={slotView} data={data} onClose={() => setSlotView(null)} onEdit={(m) => { setSlotView(null); setEditing(m); }} onRefill={(m) => { setSlotView(null); setRefilling(m); }} onGoMeds={() => { setSlotView(null); setTab('meds'); }} />}
+      {slotView && <SlotMedsDialog slotKey={slotView} data={data} onClose={() => setSlotView(null)} onEdit={(m) => { setSlotView(null); setEditing(m); }} onRefill={(m) => { setSlotView(null); setRefilling(m); }} onGoMeds={() => { setSlotView(null); setTab('meds'); }} onAsk={askMed} />}
       {refilling && <RefillDialog med={refilling} onClose={() => setRefilling(null)} onSave={(patch, before, after) => saveRefill(refilling, patch, before, after)} />}
       {rxOpen && (
         <RxImport
@@ -2758,6 +2791,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                         : <span className="text-gray-400">未記錄數量</span>}
                       {m.nextPickup && <span className="text-gray-600">下次領藥 {mdText(m.nextPickup)}</span>}
                       <button onClick={() => setRefilling(m)} className="px-2.5 py-1 rounded-lg bg-yellow-100 text-yellow-900 font-bold">補藥</button>
+                      <button onClick={() => askMed(m)} className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold flex items-center gap-1"><SearchIcon className="w-4 h-4" />查詢</button>
                     </div>
                   </div>
                   <div className="flex gap-2 shrink-0">
@@ -2802,7 +2836,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
           </>
         )}
 
-        {tab === 'search' && <FDAQuerySystem />}
+        {tab === 'search' && <FDAQuerySystem preset={askPreset} />}
 
         {tab === 'settings' && (
           <>
@@ -2877,6 +2911,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                         }}
                         className="mt-2 px-4 py-2 rounded-xl bg-blue-50 text-blue-700 font-bold"
                       >傳測試通知到長輩手機</button>
+                      <div className="text-xs text-gray-500">有通知但沒聲音 → 檢查長輩手機的「通知」音量，並設成「響鈴」模式（不是震動或靜音）。</div>
                       {info.line.enabled && (
                         <div className="bg-green-50 rounded-xl p-3 mt-2 space-y-1">
                           <div className="font-bold text-green-800">LINE 官方帳號已連線</div>
@@ -2942,7 +2977,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 px-2 py-2">
         <div className="max-w-3xl mx-auto grid grid-cols-5 gap-1">
           {TABS.map(([k, l, Icon]) => (
-            <button key={k} onClick={() => setTab(k)} className={`py-2 rounded-xl flex flex-col items-center text-xs font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
+            <button key={k} onClick={() => { if (k === 'search') setAskPreset(null); setTab(k); }} className={`py-2 rounded-xl flex flex-col items-center text-xs font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
               <Icon className="w-6 h-6" />{l}
             </button>
           ))}
