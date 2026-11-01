@@ -50,6 +50,18 @@ async function enrich(p) {
   return p;
 }
 
+// App 正在畫面上顯示這一杯的全螢幕提醒時，會每 2 秒告訴這裡（tag → 時間）；
+// 這段時間收到的同一杯通知改成「不出聲」，免得和 App 的鈴聲、語音疊在一起
+const visibleAlarm = new Map();
+// 剛按過「我吃了」的通知：晚到的每秒提醒不要再冒出來
+const takenTags = new Map();
+self.addEventListener('message', (event) => {
+  const m = event.data || {};
+  if (m.type === 'alarm-visible' && m.tag) visibleAlarm.set(m.tag, Date.now());
+  if (m.type === 'taken' && m.tag) takenTags.set(m.tag, Date.now());
+});
+const recent = (map, tag, ms) => !!tag && map.has(tag) && Date.now() - map.get(tag) < ms;
+
 self.addEventListener('push', (event) => {
   let p = {};
   try { p = event.data ? event.data.json() : {}; } catch (e) { p = { title: '用藥小幫手', body: event.data ? event.data.text() : '' }; }
@@ -60,15 +72,24 @@ self.addEventListener('push', (event) => {
     // 仍會回報 App「在畫面上」，結果提醒被吞掉，只看得到後來的漏服通知。
     // 現在一律顯示；長輩在 App 裡按「我吃了」時，App 會把這則通知收掉。
 
+    // 剛記錄吃了，卻還收到這一杯晚到的提醒：照規定要顯示通知，但不出聲、馬上收掉
+    if ((p.kind === 'dose' || p.kind === 'late') && recent(takenTags, p.tag, 5 * 60000)) {
+      await self.registration.showNotification(p.title || '用藥小幫手', { body: p.body || '', tag: p.tag, silent: true, data: p });
+      const list = await self.registration.getNotifications({ tag: p.tag });
+      list.forEach((n) => n.close());
+      return;
+    }
+    const quiet = (p.kind === 'dose' || p.kind === 'late') && recent(visibleAlarm, p.tag, 5000);
+
     const actions = [];
     if ((p.kind === 'dose' || p.kind === 'late' || (p.kind === 'call' && p.slot)) && p.slot) actions.push({ action: 'taken', title: '我吃了' });
     if (p.kind === 'call') actions.push({ action: 'ack', title: '知道了' });
     await self.registration.showNotification(p.title || '用藥小幫手', {
       body: p.body || '',
       tag: p.tag || undefined,
-      renotify: !!p.tag,
+      renotify: !!p.tag && !quiet,
       requireInteraction: p.kind !== 'info',
-      silent: false,
+      silent: quiet,
       vibrate: [400, 150, 400, 150, 800],
       icon: 'icon-192.png',
       badge: 'icon-192.png',
@@ -89,6 +110,7 @@ self.addEventListener('notificationclick', (event) => {
   });
 
   if (event.action === 'taken' && p.slot) {
+    if (p.tag) takenTags.set(p.tag, Date.now());
     event.waitUntil(post('/api/taken', { slot: p.slot, callId: p.callId, source: 'notification' })
       .then(() => self.registration.showNotification('已經記錄了', { body: '好的，辛苦了！', tag: 'taken-ok', icon: 'icon-192.png' })));
     return;
@@ -97,11 +119,25 @@ self.addEventListener('notificationclick', (event) => {
     event.waitUntil(post('/api/ack', { callId: p.callId }));
     return;
   }
-  // 點通知本身 → 打開 App
+  // 點通知本身 → 打開 App；吃藥通知直接開到那一杯的全螢幕吃藥畫面（網址帶 open=那一杯）
   event.waitUntil((async () => {
+    const isDose = (p.kind === 'dose' || p.kind === 'late' || p.kind === 'missed') && p.slot;
+    let url = p.url || '/';
+    if (isDose && p.kind !== 'missed') {
+      const u = new URL(url, self.location.origin);
+      u.searchParams.set('open', p.slot);
+      url = u.pathname + u.search + u.hash;
+    }
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const w = wins.find((x) => new URL(x.url).origin === self.location.origin);
-    if (w) { await w.focus(); return; }
-    await self.clients.openWindow(p.url || '/');
+    // 找開著的「長輩版」視窗（同一位長輩）；家屬版視窗不拿來用
+    const role = isDose ? 'elder' : '';
+    const same = (x) => { try { const a = new URL(x.url); return a.origin === self.location.origin && (!p.key || a.searchParams.get('key') === p.key) && (!role || a.hash === '#' + role); } catch (e) { return false; } };
+    const w = wins.find(same) || (isDose ? null : wins.find((x) => new URL(x.url).origin === self.location.origin));
+    if (w) {
+      await w.focus();
+      if (isDose && p.kind !== 'missed') w.postMessage({ type: 'open-alarm', slot: p.slot, kind: p.kind, round: p.round || 1 });
+      return;
+    }
+    await self.clients.openWindow(url);
   })());
 });

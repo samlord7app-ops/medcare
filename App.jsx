@@ -879,6 +879,17 @@ function useHardware(enabled, url, onMessage) {
   }, []);
   return { status, send };
 }
+// 從手機通知點進來：網址帶 ?open=那一杯（sw.js 加的）→ 長輩版直接打開那一杯的全螢幕吃藥畫面
+const OPEN_DOSE = (() => {
+  try {
+    const u = new URL(window.location.href);
+    const v = u.searchParams.get('open');
+    if (!v) return '';
+    u.searchParams.delete('open');
+    window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+    return /^[a-z]+(\.[a-z]+)?$/.test(v) ? v : '';
+  } catch (e) { return ''; }
+})();
 // 雲端版（例如 Render）：接藥盒的那台電腦用 ?hw=1 開一次就會記住「我是藥盒電腦」；?hw=0 取消
 (() => {
   try {
@@ -1031,16 +1042,30 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
     return `${name}，${what}的藥時間到了。${whereText}${phaseText}請吃：${medText}。${water}${avoidText}`;
   }, [alarm, meds.length]); // eslint-disable-line
 
+  // 從通知點進來時，手機規定要先碰一下畫面才能出聲：碰一下才開始念
+  const [armed, setArmed] = useState(!alarm.fromNotice);
   // 每 20 秒重複一次，直到按下按鈕
   useEffect(() => {
+    if (!armed) return undefined;
     triggerAudio(speech, alarm.kind === 'late' ? 3 : 2);
     const t = setInterval(() => triggerAudio(speech, 2), 20000);
     return () => { clearInterval(t); stopSpeech(); };
-  }, [speech, alarm.kind, muted]);
+  }, [speech, alarm.kind, muted, armed]);
+  // 這個畫面開著時，告訴 sw.js：同一杯的每秒通知先不要出聲，免得和這裡的鈴聲、語音疊在一起
+  useEffect(() => {
+    if (!doseKey || alarm.kind === 'call') return undefined;
+    const tag = `dose-${dateKey()}-${doseKey}`;
+    const beat = () => {
+      try { if (document.visibilityState === 'visible') navigator.serviceWorker?.controller?.postMessage({ type: 'alarm-visible', tag }); } catch (e) {}
+    };
+    beat();
+    const t = setInterval(beat, 2000);
+    return () => clearInterval(t);
+  }, [doseKey, alarm.kind]);
 
   const theme = alarm.kind === 'call' ? 'bg-emerald-600' : alarm.kind === 'late' ? 'bg-red-600' : 'bg-blue-600';
   return (
-    <div className={`fixed inset-0 z-[60] ${theme} text-white flex flex-col overflow-y-auto`}>
+    <div className={`fixed inset-0 z-[60] ${theme} text-white flex flex-col overflow-y-auto`} onPointerDown={() => { if (!armed) setArmed(true); }}>
       <div className="absolute inset-0 bg-white/10 animate-pulse pointer-events-none" />
       <div className="relative flex-1 max-w-xl w-full mx-auto p-6 flex flex-col">
         {onToggleMute && (
@@ -1053,7 +1078,7 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
         <div className="flex items-center gap-3 mt-4">
           {alarm.kind === 'call' ? <PhoneIcon className="w-14 h-14" /> : <BellIcon className="w-14 h-14 animate-bounce" />}
           <div>
-            <div className="text-xl font-bold opacity-90">{alarm.kind === 'call' ? `來自${alarm.from || '家人'}的提醒` : alarm.kind === 'late' ? `第 ${alarm.count} 次提醒` : `${dose?.time || data.settings.slots[slot.key]} ${dose ? doseLabel(dose) : slot.label}`}</div>
+            <div className="text-xl font-bold opacity-90">{alarm.kind === 'call' ? `來自${alarm.from || '家人'}的提醒` : alarm.kind === 'late' ? `${dose?.time || ''} 第 ${alarm.count} 輪提醒` : `${dose?.time || data.settings.slots[slot.key]} ${dose ? doseLabel(dose) : slot.label}`}</div>
             <div className="text-4xl sm:text-5xl font-black leading-tight">
               {alarm.kind === 'call' ? alarm.message : alarm.kind === 'late' ? `${what}的藥還沒吃喔` : `${what}的藥時間到了`}
             </div>
@@ -1061,8 +1086,14 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
         </div>
         {alarm.kind !== 'call' && ph && (
           <div className={`mt-5 rounded-[1.5rem] p-4 text-2xl font-black ph-banner ${ph.solid}`}>
-            {ph.label}的藥{where ? `：${where}（${ph.color}）` : ''}
+            {ph.label}的藥{where ? `：${where}（${ph.color}）` : ''}{meds.length > 1 ? `・共 ${meds.length} 種` : ''}
           </div>
+        )}
+        {alarm.kind !== 'call' && !ph && meds.length > 1 && (
+          <div className="mt-5 rounded-[1.5rem] p-4 text-2xl font-black bg-white/20">這次要吃 {meds.length} 種藥</div>
+        )}
+        {!armed && meds.length > 0 && (
+          <div className="mt-4 rounded-2xl bg-black/25 px-4 py-3 text-xl font-bold">👆 碰一下畫面，就會念出要吃的藥</div>
         )}
 
         {meds.length > 0 && (
@@ -1196,9 +1227,10 @@ const MedDetail = ({ med, data, onClose, onAsk }) => (
 //                                高齡版
 // =========================================================================
 const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
-  const [started, setStarted] = useState(false);
+  // 從通知點進來就不用再按「開始使用」，直接顯示那一杯
+  const [started, setStarted] = useState(() => !!OPEN_DOSE);
   const [tab, setTab] = useState('today');
-  const [alarm, setAlarm] = useState(null);
+  const [alarm, setAlarm] = useState(() => (OPEN_DOSE ? { kind: 'dose', slot: OPEN_DOSE, count: 1, fromNotice: true } : null));
   const [detail, setDetail] = useState(null);
   const [askPreset, setAskPreset] = useState(null);
   const [now, setNow] = useState(new Date());
@@ -1240,6 +1272,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
     }));
     hwRef.current?.(`TAKEN,${hwSlot(keySlot(key))}`);
     closeDoseNotices(key);
+    try { navigator.serviceWorker?.controller?.postMessage({ type: 'taken', tag: `dose-${k}-${key}` }); } catch (e) {}
     setAlarm((a) => (a && (a.slot === key || a.slot === key0) ? null : a));
     triggerAudio('好的，已經幫您記錄了。', 1);
   }, [update]); // eslint-disable-line
@@ -1351,7 +1384,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
       if (nm < due) continue;
       const dueAt = new Date(t); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
       if (d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000) continue;
-      const st = alertState.current.slots[x.key] || (alertState.current.slots[x.key] = { count: 0, last: 0, snoozeUntil: 0, lateSent: false });
+      const st = alertState.current.slots[x.key] || (alertState.current.slots[x.key] = { round: 0, count: 0, snoozeUntil: 0, snoozeDone: 0, lateSent: false });
 
       if (nm >= due + Number(d.settings.graceMin)) {
         if (serverRef.current) continue;   // 伺服器模式由伺服器判定漏服並通知
@@ -1366,20 +1399,26 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
         missedNow.push(doseSpeak(x));
         continue;
       }
-      if (alarmRef.current) continue;
-      if (t.getTime() < st.snoozeUntil) continue;
+      // 和伺服器同一套規則：從吃藥時間起，每隔「再提醒分鐘數」一輪（從上一輪開始算）
+      const repeatMs = Math.max(2, Number(d.settings.repeatMin) || 5) * 60000;
+      const elapsed = t.getTime() - dueAt.getTime();
+      const round = Math.floor(elapsed / repeatMs) + 1;
+      // 家屬「還沒吃」（單機模式由這裡記；伺服器模式由伺服器通知）
+      if (elapsed >= repeatMs && !st.lateSent && !serverRef.current) {
+        st.lateSent = true;
+        update((dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: x.key }) }));
+      }
+      if (alarmRef.current) { st.round = Math.max(st.round || 0, round); continue; }
       const sn = d.snooze?.[x.key];
-      if (sn && sn.date === k && sn.until > t.getTime()) continue;
-      const interval = Number(d.settings.repeatMin) * 60000;
-      if (st.count === 0 || t.getTime() - st.last >= interval) {
-        st.count += 1;
-        st.last = t.getTime();
-        const late = st.count > 1;
-        if (late && !st.lateSent && !serverRef.current) {
-          st.lateSent = true;
-          update((dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: x.key }) }));
-        }
-        setAlarm({ kind: late ? 'late' : 'dose', slot: x.key, count: st.count });
+      const snoozeUntil = Math.max(st.snoozeUntil || 0, sn && sn.date === k ? sn.until : 0);
+      if (t.getTime() < snoozeUntil) { st.round = round; continue; }
+      const snoozeEnded = snoozeUntil && st.snoozeDone !== snoozeUntil;
+      if (round > (st.round || 0) || snoozeEnded) {
+        if (snoozeEnded) st.snoozeDone = snoozeUntil;
+        st.round = round;
+        st.count = round;
+        const late = round > 1;
+        setAlarm({ kind: late ? 'late' : 'dose', slot: x.key, count: round });
         if (!serverRef.current) pushNotification('吃藥時間到了', `${doseSpeak(x)}的藥：${x.meds.map((m) => m.name).join('、')}`);
         // 藥盒燈：飯前快閃、隨餐慢閃、飯後恆亮（第三個欄位是時機）
         hwRef.current?.(`${late ? 'LATE' : 'REMIND'},${hwSlot(x.slot)},${x.phase || ''}`);
@@ -1437,6 +1476,31 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
     });
     if (missed.length) triggerAudio(`${missed.join('、')}的藥已經超過時間，還沒有吃，已經通知家人。`, 3);
   }, [data.logs, started]);
+
+  // ---- 手機通知被點：App 已經開著（在背景）時，sw.js 用訊息叫這裡打開那一杯 ----
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return undefined;
+    const onMsg = (e) => {
+      const m = e.data || {};
+      if (m.type !== 'open-alarm' || !m.slot) return;
+      setStarted(true);
+      setTab('today');
+      setAlarm({ kind: m.kind === 'late' ? 'late' : 'dose', slot: m.slot, count: m.round || 1, fromNotice: true });
+    };
+    navigator.serviceWorker.addEventListener('message', onMsg);
+    return () => navigator.serviceWorker.removeEventListener('message', onMsg);
+  }, []);
+  // 點開時那一杯已經記錄過（例如家人或 LINE 已經按了）→ 不顯示提醒，告訴長輩已經記好了
+  useEffect(() => {
+    if (!alarm || alarm.kind === 'call' || !alarm.slot) return;
+    const key = resolveDoseKey(data, alarm.slot) || alarm.slot;
+    const x = findDose(data, key);
+    const r = x ? doseRec(data.logs, dateKey(), x) : null;
+    if (r && (r.status === 'taken' || r.status === 'missed')) {
+      setAlarm(null);
+      if (alarm.fromNotice) showToast(r.status === 'taken' ? `這次的藥已經在 ${fmtTime(r.at)} 記錄吃過了` : '這次的藥已經超過時間，已通知家人');
+    }
+  }, [alarm, data.logs]); // eslint-disable-line
 
   // ---- 開始畫面（瀏覽器需使用者點一下才能發出聲音） ----
   const start = () => {
@@ -2888,10 +2952,11 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                 </div>
               )}
               <div className="grid grid-cols-3 gap-3">
-                <label className="block"><span className="font-bold text-gray-700 text-sm">未服用每隔（分）再提醒</span><NumField min={1} value={data.settings.repeatMin} onCommit={(n) => setSetting('repeatMin', n)} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
+                <label className="block"><span className="font-bold text-gray-700 text-sm">未服用每隔（分）再提醒</span><NumField min={2} value={data.settings.repeatMin} onCommit={(n) => setSetting('repeatMin', n)} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
                 <label className="block"><span className="font-bold text-gray-700 text-sm">超過（分）判定漏服</span><NumField min={2} value={data.settings.graceMin} onCommit={(n) => setSetting('graceMin', n)} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
                 <label className="block"><span className="font-bold text-gray-700 text-sm">「等一下」延後（分）</span><NumField min={1} value={data.settings.snoozeMin} onCommit={(n) => setSetting('snoozeMin', n)} className="w-full border-2 border-gray-200 rounded-xl px-2 py-2 mt-1" /></label>
               </div>
+              <p className="text-xs text-gray-500">時間到時，長輩手機的通知每 1 秒響一次、持續 60 秒；沒吃就每隔「再提醒」分鐘再響一輪（從吃藥時間起算，最少 2 分鐘）。家屬在第 2 輪開始時收到一次「還沒吃」，超過「判定漏服」分鐘數收到漏服通知。</p>
             </div>
 
             <div className={`${card} space-y-3`}>

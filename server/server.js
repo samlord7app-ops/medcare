@@ -61,7 +61,7 @@ const cfg = {
   lineSecret: process.env.LINE_CHANNEL_SECRET || fileCfg.lineSecret || '',
   lineApi: process.env.LINE_API_BASE || 'https://api.line.me',
   publicUrl: (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || fileCfg.publicUrl || '').replace(/\/$/, ''),
-  tickMs: Number(process.env.MEDCARE_TICK_MS) || 15000,
+  tickMs: Number(process.env.MEDCARE_TICK_MS) || 5000,
   // 隱私說明頁上顯示的服務提供者與聯絡方式（Render → Environment 可改）
   operatorName: (process.env.OPERATOR_NAME || '').trim() || '用藥小幫手管理者',
   operatorContact: (process.env.OPERATOR_CONTACT || '').trim() || 'LINE 官方帳號「用藥小幫手」留言',
@@ -265,13 +265,13 @@ const commit = (T, mutator) => {
 };
 
 // ---------- 通知：Web Push ＋ LINE ----------
-async function pushTo(T, role, payload) {
+async function pushTo(T, role, payload, ttl = 3600) {
   if (!webpush) return 0;
   const targets = T.subs.filter((s) => s.role === role);
   let sent = 0;
   await Promise.all(targets.map(async (s) => {
     try {
-      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role}` }), { TTL: 3600, urgency: 'high' });
+      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role}` }), { TTL: ttl, urgency: 'high' });
       sent++; countStat('push');
     } catch (err) {
       countStat('pushFail');
@@ -375,28 +375,72 @@ async function lineMissedSummary(T, k) {
 }
 
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
+// 規則（都從「吃藥時間」算起）：
+//   ・長輩：吃藥時間開始響第 1 輪；之後每隔「未服用每隔（分）再提醒」開始下一輪（從上一輪「開始」算）
+//     每一輪＝同一則通知每 1 秒重響一次、持續 60 秒（通知欄永遠只有一則）
+//   ・家屬「還沒吃」：吃藥時間＋再提醒分鐘數（第 2 輪開始時），只發一次
+//   ・判定漏服：吃藥時間＋判定漏服分鐘數
+//   ・「等一下」：延後期間不響；延後時間到響一輪，之後照原本的輪次時間
+//   ・任何地方記錄吃了、延後、或判定漏服，正在響的那一輪立刻停
+const RING_SECONDS = 60;
+const repeatMinOf = (d) => Math.max(2, Number(d.settings?.repeatMin || 5));
+// 正在響的那一輪：key → { timer, n }
+function stopBurst(T, key) {
+  const b = T.bursts?.get(key);
+  if (b) { clearInterval(b.timer); T.bursts.delete(key); }
+}
+function startBurst(T, x, k, round) {
+  if (!T.bursts) T.bursts = new Map();
+  stopBurst(T, x.key);
+  const what = doseLabel(x);
+  const where = x.count > 1 ? `藥盒${slotOf(x.slot).label}格${cupWhere(x)}，` : '';
+  const late = round > 1;
+  // 藥名在手機上才補上（sw.js 讀手機本機資料）；每日提醒只走手機推播，不發 LINE
+  const payload = {
+    title: late ? `${what}的藥還沒吃喔（第 ${round} 輪提醒）` : `長輩，${what}的藥時間到了`,
+    body: `${where}有 ${x.meds.length} 種藥要吃，點這裡看要吃哪些。`,
+    kind: late ? 'late' : 'dose', slot: x.key, tag: `dose-${k}-${x.key}`, round,
+  };
+  const b = { n: 0, timer: null };
+  const ring = async () => {
+    const d = T.store.data;
+    const sn = d?.snooze?.[x.key];
+    const done = !d || resolved(doseRec(d.logs, k, x)) || (sn && sn.date === k && sn.until > Date.now());
+    if (done || b.n >= RING_SECONDS || dateKey() !== k) { stopBurst(T, x.key); return; }
+    b.n += 1;
+    // 每秒一則：只留 30 秒有效，晚到的就丟掉，不會在吃完之後才冒出來
+    await pushTo(T, 'elder', { ...payload, ring: b.n }, 30);
+  };
+  b.timer = setInterval(ring, 1000);
+  T.bursts.set(x.key, b);
+  ring();
+  console.log(`通知 ${label(T)} 長輩：${payload.title}（每秒響、持續 ${RING_SECONDS} 秒）`);
+}
+
 async function tick(T) {
   const d = T.store.data;
   if (!d || !d.settings) return;
   const now = new Date();
   const k = dateKey(now);
   const nm = nowMin(now);
-  if (T.dayState.date !== k) T.dayState = { date: k, slots: {} };
+  if (T.dayState.date !== k) { T.dayState = { date: k, slots: {} }; T.bursts?.forEach((b, key) => stopBurst(T, key)); }
   // 補藥：伺服器看不到庫存與領藥日，改由手機判斷後送出 refill 事件（見 onClientChange）
 
+  const repeatMs = repeatMinOf(d) * 60000;
   for (const x of allDoses(d, k)) {
     const rec = doseRec(T.store.data.logs, k, x);
-    if (resolved(rec)) continue;
+    if (resolved(rec)) { stopBurst(T, x.key); continue; }
     const time = x.time;
     const due = toMin(time);
     if (nm < due) continue;
     const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
     if (d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000) continue;
-    const st = T.dayState.slots[x.key] || (T.dayState.slots[x.key] = { count: 0, last: 0, lateSent: false });
+    const st = T.dayState.slots[x.key] || (T.dayState.slots[x.key] = { round: 0, snoozeDone: 0 });
     const what = doseLabel(x);
 
-    // 超過寬限時間 → 漏服：手機通知家屬（LINE 等這一餐都有結果再合併發一則，見 lineMissedSummary）
+    // 超過判定漏服時間 → 漏服：手機通知家屬（LINE 等這一餐都有結果再合併發一則，見 lineMissedSummary）
     if (nm >= due + Number(d.settings.graceMin || 30)) {
+      stopBurst(T, x.key);
       commit(T, (dd) => ({
         ...dd,
         logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [x.key]: { status: 'missed', at: now.toISOString(), line: 'pending' } } },
@@ -407,25 +451,30 @@ async function tick(T) {
       continue;
     }
 
+    // 家屬「還沒吃」：吃藥時間＋再提醒分鐘數，只發一次（看今天的事件紀錄，伺服器重開也不會重發）
+    const elapsed = now.getTime() - dueAt.getTime();
+    if (elapsed >= repeatMs && !(d.events || []).some((e) => e.type === 'late' && e.slot === x.key && dateKey(new Date(e.at)) === k)) {
+      commit(T, (dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: x.key }) }));
+      await notify(T, 'family', { title: `${label(T)}${what}的藥還沒吃`, body: `${time} 的藥時間已到 ${repeatMinOf(d)} 分鐘，尚未服用，長輩的手機正在再次提醒。`, kind: 'info', tag: `late-${k}-${x.key}` });
+    }
+
+    // 長輩：第幾輪（從吃藥時間起，每 repeatMin 分鐘一輪）
+    const round = Math.floor(elapsed / repeatMs) + 1;
     const sn = d.snooze?.[x.key];
-    if (sn && sn.date === k && sn.until > now.getTime()) continue;
-    const interval = Number(d.settings.repeatMin || 5) * 60000;
-    if (st.count === 0 || now.getTime() - st.last >= interval) {
-      st.count += 1;
-      st.last = now.getTime();
-      const late = st.count > 1;
-      const where = x.count > 1 ? `藥盒${slotOf(x.slot).label}格${cupWhere(x)}，` : '';
-      // 藥名在手機上才補上（sw.js 讀手機本機資料）；每日提醒只走手機推播，不發 LINE
-      await notify(T, 'elder', {
-        title: late ? `${what}的藥還沒吃喔（第 ${st.count} 次提醒）` : `長輩，${what}的藥時間到了`,
-        body: `${where}有 ${x.meds.length} 種藥要吃，打開 App 看要吃哪些。`,
-        kind: late ? 'late' : 'dose', slot: x.key, tag: `dose-${k}-${x.key}`,
-      });
-      if (late && !st.lateSent) {
-        st.lateSent = true;
-        commit(T, (dd) => ({ ...dd, events: addEvent(dd.events, { type: 'late', slot: x.key }) }));
-        await notify(T, 'family', { title: `${label(T)}${what}的藥還沒吃`, body: `${time} 的藥時間已到，尚未服用，已再次提醒。`, kind: 'info', tag: `late-${k}-${x.key}` });
-      }
+    const snoozing = sn && sn.date === k && sn.until > now.getTime();
+    if (snoozing) { stopBurst(T, x.key); st.round = round; continue; }
+    if (sn && sn.date === k && sn.until <= now.getTime() && st.snoozeDone !== sn.until) {
+      // 「等一下」時間到：響一輪
+      st.snoozeDone = sn.until;
+      st.round = round;
+      startBurst(T, x, k, round);
+      continue;
+    }
+    if (round > st.round) {
+      st.round = round;
+      // 伺服器剛重開、這一輪已經過了一大半：不補響（下一輪照常）
+      const intoRound = elapsed - (round - 1) * repeatMs;
+      if (intoRound <= RING_SECONDS * 1000 + 15000) startBurst(T, x, k, round);
     }
   }
   await lineMissedSummary(T, k);
