@@ -772,14 +772,33 @@ async function parsePrescriptionAI(imageB64, mime) {
 // 個案開代碼 → 10 分鐘內要被掃；被掃到後延長到 60 分鐘讓專業人員設定；傳回的設定被個案取走就刪除
 const ASSIST_SCAN_MS = 10 * 60000;
 const ASSIST_WORK_MS = 60 * 60000;
+// 有設 Upstash 時存在 Upstash（Render 重開、重新部署也不會讓 QR 碼失效），沒設時只存在記憶體
 const assists = new Map();
+const BOOT_AT = Date.now();
 function assistSweep() { const now = Date.now(); for (const [k, a] of assists) if (a.expires < now) assists.delete(k); }
-async function handleAssistPublic(req, res, sid, sub) {
+async function assistGet(sid) {
   assistSweep();
-  const a = assists.get(sid);
-  if (!a) return send(res, 404, { error: '這個 QR 碼已經失效，請個案重新產生' });
+  if (storage.enabled) {
+    try { const a = await storage.kvGet('assist:' + sid); if (a && a.expires >= Date.now()) { assists.set(sid, a); return a; } if (a === null) { assists.delete(sid); return null; } }
+    catch (e) { console.warn('協助代碼讀取失敗（改用記憶體）', e.message); }
+  }
+  return assists.get(sid) || null;
+}
+async function assistPut(sid, a) {
+  assists.set(sid, a);
+  if (storage.enabled) { try { await storage.kvSet('assist:' + sid, a, a.expires - Date.now()); } catch (e) { console.warn('協助代碼儲存失敗（只存在記憶體）', e.message); } }
+}
+async function assistDel(sid) {
+  assists.delete(sid);
+  if (storage.enabled) { try { await storage.kvDel('assist:' + sid); } catch (e) {} }
+}
+// 找不到代碼時說清楚原因（伺服器剛重開 → 不是時間到）
+const assistGone = () => ({ error: (!storage.enabled && Date.now() - BOOT_AT < ASSIST_SCAN_MS) ? '伺服器剛重新啟動，這個 QR 碼不見了，請個案關掉再按一次「請專業人員協助設定」' : '這個 QR 碼已經失效（超過時間、已取消或已經用過），請個案關掉再按一次「請專業人員協助設定」' });
+async function handleAssistPublic(req, res, sid, sub) {
+  const a = await assistGet(sid);
+  if (!a) return send(res, 404, assistGone());
   if (sub === '/status') {
-    if (!a.scanned) { a.scanned = true; a.expires = Date.now() + ASSIST_WORK_MS; }
+    if (!a.scanned) { a.scanned = true; a.expires = Date.now() + ASSIST_WORK_MS; await assistPut(sid, a); }
     return send(res, 200, { ok: true, expiresAt: a.expires, sent: !!a.payload });
   }
   if (req.method !== 'POST') return send(res, 405, { error: '方法不對' });
@@ -789,11 +808,13 @@ async function handleAssistPublic(req, res, sid, sub) {
     if (!isStr(body.iv, 100) || !isStr(body.ct, 400000)) return send(res, 400, { error: '資料格式不對' });
     a.payload = { iv: body.iv, ct: body.ct, at: Date.now() };
     a.expires = Date.now() + ASSIST_SCAN_MS;   // 個案 10 分鐘內要取走
+    await assistPut(sid, a);
     return send(res, 200, { ok: true });
   }
   if (sub === '/parse') {
     if (!cfg.geminiKey) return send(res, 503, { error: '伺服器未設定 GEMINI_API_KEY' });
     if (++a.parses > 20) return send(res, 429, { error: '這次協助照太多張了' });
+    await assistPut(sid, a);
     const body = await readJsonBody(req);
     if (!body.image) return send(res, 400, { error: '沒有照片' });
     try { return send(res, 200, await parsePrescriptionAI(body.image, body.mime || 'image/jpeg')); }
@@ -1174,17 +1195,16 @@ const server = http.createServer(async (req, res) => {
       if (!/^[A-Za-z0-9_-]{16,64}$/.test(sid)) return send(res, 400, { error: '代碼格式不對' });
       assistSweep();
       if ([...assists.values()].filter((a) => a.tenant === T.meta.id).length >= 5) return send(res, 429, { error: '同時進行的協助太多了，請稍後再試' });
-      assists.set(sid, { tenant: T.meta.id, created: Date.now(), expires: Date.now() + ASSIST_SCAN_MS, payload: null, parses: 0, scanned: false });
+      await assistPut(sid, { tenant: T.meta.id, created: Date.now(), expires: Date.now() + ASSIST_SCAN_MS, payload: null, parses: 0, scanned: false });
       return send(res, 200, { ok: true, expiresAt: Date.now() + ASSIST_SCAN_MS });
     }
     const ag = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})$/);
     if (ag && (req.method === 'GET' || req.method === 'DELETE')) {
-      assistSweep();
-      const a = assists.get(ag[1]);
-      if (!a || a.tenant !== T.meta.id) return send(res, 404, { error: '協助代碼已失效' });
-      if (req.method === 'DELETE') { assists.delete(ag[1]); return send(res, 200, { ok: true }); }
+      const a = await assistGet(ag[1]);
+      if (!a || a.tenant !== T.meta.id) return send(res, 404, assistGone());
+      if (req.method === 'DELETE') { await assistDel(ag[1]); return send(res, 200, { ok: true }); }
       if (!a.payload) return send(res, 200, { waiting: true, scanned: a.scanned, expiresAt: a.expires });
-      assists.delete(ag[1]);
+      await assistDel(ag[1]);
       return send(res, 200, { payload: a.payload });
     }
     if (p === '/api/prescription/parse' && req.method === 'POST') {

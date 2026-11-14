@@ -2722,7 +2722,8 @@ const AssistRequest = ({ data, update, serverMode, onClose, onDone }) => {
       try {
         const r = await api(`/api/assist/${a.sid}`); const j = await r.json();
         if (stop) return;
-        if (!r.ok) { setSt((s) => ({ ...s, phase: 'expired', error: j.error || '' })); return; }
+        if (r.status === 404) { setSt((s) => ({ ...s, phase: 'expired', error: j.error || '' })); return; }
+        if (!r.ok) throw new Error(j.error || 'server');
         if (j.payload) {
           const key = await assistKey(unb64url(a.key));
           const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBuf(j.payload.iv) }, key, b64ToBuf(j.payload.ct));
@@ -2759,13 +2760,13 @@ const AssistRequest = ({ data, update, serverMode, onClose, onDone }) => {
   const left = Math.max(0, Math.round(((st.expiresAt || 0) - now) / 1000));
   const diff = incoming ? diffMeds(data.meds, incoming.meds || []) : null;
   return (
-    <div className="fixed inset-0 z-50 bg-gray-900/60 flex items-end sm:items-center justify-center" onClick={cancel}>
-      <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[92vh] overflow-y-auto space-y-4" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 bg-gray-900/60 flex items-end sm:items-center justify-center">
+      <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[92vh] overflow-y-auto space-y-4">
         <div className="flex justify-between items-center"><h2 className="text-xl font-black text-gray-900">請專業人員協助設定</h2><button onClick={cancel} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon className="w-6 h-6" /></button></div>
         {st.phase === 'local' && <p className="text-gray-700">這個功能要連到伺服器才能用。請用家人給的完整連結（雲端同步）開啟 App。</p>}
         {(st.phase === 'opening') && <p className="text-gray-600">準備中…</p>}
         {st.phase === 'error' && <p className="text-red-700 font-bold">{st.error}</p>}
-        {st.phase === 'expired' && <p className="text-red-700 font-bold">這個 QR 碼已經失效，請關掉再按一次。</p>}
+        {st.phase === 'expired' && <p className="text-red-700 font-bold">{st.error || '這個 QR 碼已經失效'}。請按右上角關掉，再按一次「請專業人員協助設定」。</p>}
         {(st.phase === 'show' || st.phase === 'working') && (
           <>
             <p className="text-gray-700">請專業人員用<b>手機相機</b>掃這個 QR 碼，在他的手機上幫忙設定。設定好會自動傳回來，這個畫面不要關。</p>
@@ -2820,7 +2821,87 @@ const ProSheet = ({ rec, onClose }) => {
   );
 };
 
-const ProApp = ({ assist }) => {
+// 專業協助設定版：用 App 內的相機掃個案的 QR 碼（Android Chrome 內建 BarcodeDetector）；不支援的手機可以用內建相機或貼上連結
+function openAssistFromText(text, onFound) {
+  const m = String(text || '').match(/#pro=([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{40,50})/);
+  if (!m) return false;
+  // 只取代碼和金鑰，一律在這個網站打開（不跟著 QR 碼跳到別的網址）
+  try { window.history.replaceState(null, '', `#pro=${m[1]}.${m[2]}`); } catch (e) {}
+  onFound({ sid: m[1], key: m[2] });
+  return true;
+}
+
+function ProScanner({ onFound }) {
+  const [on, setOn] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [paste, setPaste] = useState('');
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const hasDetector = typeof window !== 'undefined' && 'BarcodeDetector' in window;
+  const stop = () => { try { (streamRef.current?.getTracks() || []).forEach((t) => t.stop()); } catch (e) {} streamRef.current = null; setOn(false); };
+  useEffect(() => () => { try { (streamRef.current?.getTracks() || []).forEach((t) => t.stop()); } catch (e) {} streamRef.current = null; }, []);
+  const start = async () => {
+    setMsg('');
+    if (!navigator.mediaDevices?.getUserMedia) { setMsg('這個瀏覽器不能開相機，請用手機內建的相機 App 掃 QR 碼。'); return; }
+    let det = null;
+    if (hasDetector) { try { det = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { det = null; } }
+    if (!det) { setMsg('這支手機的瀏覽器不支援 App 內掃描（例如 iPhone）。請用手機內建的相機 App 對準 QR 碼，或把連結貼在下面。'); return; }
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      streamRef.current = st; setOn(true);
+      await new Promise((r) => setTimeout(r, 60));
+      const v = videoRef.current; if (!v) { stop(); return; }
+      v.srcObject = st; await v.play().catch(() => {});
+      const loop = async () => {
+        if (!streamRef.current) return;
+        try {
+          if (v.readyState >= 2) {
+            const codes = await det.detect(v);
+            for (const c of codes) {
+              if (openAssistFromText(c.rawValue, onFound)) { stop(); return; }
+              if (c.rawValue) setMsg('這不是用藥小幫手的協助 QR 碼，請掃個案 App 上的 QR 碼。');
+            }
+          }
+        } catch (e) {}
+        setTimeout(loop, 250);
+      };
+      loop();
+    } catch (e) {
+      stop();
+      setMsg(e?.name === 'NotAllowedError' ? '相機權限被拒絕了。請在瀏覽器設定允許這個網站使用相機，或用手機內建的相機 App 掃 QR 碼。' : '打不開相機，請用手機內建的相機 App 掃 QR 碼。');
+    }
+  };
+  return (
+    <div className="bg-white rounded-3xl shadow-sm p-5 space-y-3">
+      <div className="text-lg font-black text-gray-900">掃個案的 QR 碼開始協助</div>
+      <p className="text-sm text-gray-600">請個案在 App 按「請專業人員協助設定」，再按下面的按鈕對準畫面上的 QR 碼。</p>
+      {!on && <button onClick={start} className="w-full bg-blue-600 text-white font-black py-4 rounded-2xl text-lg">📷 開相機掃 QR 碼</button>}
+      {on && (
+        <div className="space-y-2">
+          <div className="relative rounded-2xl overflow-hidden bg-black">
+            <video ref={videoRef} playsInline muted autoPlay className="w-full block" style={{ maxHeight: '60vh', objectFit: 'cover' }} />
+            <div className="absolute inset-0 pointer-events-none flex items-center justify-center"><div style={{ width: '60%', aspectRatio: '1', border: '4px solid rgba(255,255,255,.85)', borderRadius: 16 }} /></div>
+          </div>
+          <button onClick={stop} className="w-full bg-gray-100 text-gray-800 font-bold py-3 rounded-2xl">關閉相機</button>
+        </div>
+      )}
+      {msg && <div className="text-sm font-bold text-red-600">{msg}</div>}
+      <details className="text-sm text-gray-600">
+        <summary className="cursor-pointer font-bold">掃不到？改用手機內建相機或貼上連結</summary>
+        <div className="mt-2 space-y-2">
+          <p>也可以用手機內建的相機 App 對準 QR 碼，點跳出來的連結。</p>
+          <div className="flex gap-2">
+            <input value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="貼上協助連結" className="flex-1 min-w-0 border rounded-xl px-3 py-2" />
+            <button onClick={() => { if (!openAssistFromText(paste, onFound)) setMsg('連結不正確，請確認是個案 App 上的協助連結。'); }} className="bg-slate-900 text-white font-bold px-4 rounded-xl">打開</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+const ProApp = ({ assist: assist0 }) => {
+  const [assist, setAssist] = useState(assist0);
   const [vault, setVault] = useState(() => proGet(PRO_VAULT));
   const [key, setKey] = useState(null);
   const [pass, setPass] = useState('');
@@ -2853,11 +2934,27 @@ const ProApp = ({ assist }) => {
     } catch (e) { setErr('密碼不對'); }
   };
   useEffect(() => {
-    if (!assist?.sid) return;
-    fetch(`/api/assist/${assist.sid}/status`).then((r) => r.json().then((j) => ({ ok: r.ok, j })))
-      .then(({ ok, j }) => setSession(ok ? { state: 'ready', error: '' } : { state: 'bad', error: j.error || '' }))
-      .catch(() => setSession({ state: 'bad', error: '連不上伺服器' }));
-  }, []); // eslint-disable-line
+    if (!assist?.sid) return undefined;
+    // 伺服器剛睡醒或網路不穩時會回不是 JSON 的錯誤：自動再試，不要直接說 QR 碼失效
+    let stop = false; let tries = 0;
+    const check = async () => {
+      tries++;
+      try {
+        const r = await fetch(`/api/assist/${assist.sid}/status`);
+        const j = await r.json().catch(() => null);
+        if (stop) return;
+        if (r.ok && j) { setSession({ state: 'ready', error: '' }); return; }
+        if (r.status === 404 && j) { setSession({ state: 'bad', error: j.error || '' }); return; }
+      } catch (e) { if (stop) return; }
+      if (tries >= 8) { setSession({ state: 'bad', error: '連不上伺服器，請確認網路後再掃一次' }); return; }
+      setSession({ state: 'checking', error: '伺服器啟動中，請稍等…' });
+      setTimeout(() => { if (!stop) check(); }, 4000);
+    };
+    check();
+    return () => { stop = true; };
+  }, [assist?.sid]); // eslint-disable-line
+  // App 內掃到新的 QR 碼：不重新整理頁面（不用再輸入一次專業版密碼）
+  const onScanned = (a) => { setWork(null); setSent(false); setSession({ state: 'checking', error: '' }); setAssist(a); try { window.scrollTo(0, 0); } catch (e) {} };
   const startWork = (fromRec) => { setSent(false); setWork({ label: fromRec?.label || '', by: fromRec?.by || (() => { try { return localStorage.getItem('medcare-pro-by') || ''; } catch (e) { return ''; } })(), consent: false, meds: (fromRec?.meds || []).map((m) => ({ ...emptyMed(), ...m, _id: uid(), _ok: false })) }); };
   const allOk = work && work.meds.length > 0 && work.meds.every((m) => m._ok);
   const send = async () => {
@@ -2905,9 +3002,10 @@ const ProApp = ({ assist }) => {
       {rxOpen && <RxImport serverMode parseUrl={`/api/assist/${assist.sid}/parse`} existingMeds={work.meds} onClose={() => setRxOpen(false)} onImport={(meds) => { setWork((w) => ({ ...w, meds: [...w.meds, ...meds.map((m) => ({ ...m, _id: uid(), _ok: false }))] })); setRxOpen(false); }} />}
       <header className="bg-slate-900 text-white px-5 pt-6 pb-5"><div className="max-w-3xl mx-auto"><div className="text-sm text-slate-400 font-bold">專業協助設定版</div><div className="text-2xl font-black">協助個案設定用藥</div></div></header>
       <main className="max-w-3xl mx-auto px-4 mt-4 space-y-4">
-        {!assist?.sid && <div className={`${card} space-y-2`}><div className="text-lg font-black text-gray-900">掃個案的 QR 碼開始協助</div><p className="text-sm text-gray-600">請個案在 App 按「請專業人員協助設定」，用你的手機相機掃畫面上的 QR 碼，就會打開這一頁。</p></div>}
-        {assist?.sid && session.state === 'checking' && <div className={card}>確認 QR 碼中…</div>}
-        {assist?.sid && session.state === 'bad' && <div className={`${card} text-red-700 font-bold`}>{session.error || '這個 QR 碼已經失效'}，請個案重新產生。</div>}
+        {!assist?.sid && <ProScanner onFound={onScanned} />}
+        {assist?.sid && session.state === 'checking' && <div className={card}>{session.error || '確認 QR 碼中…'}</div>}
+        {assist?.sid && session.state === 'bad' && <div className={`${card} text-red-700 font-bold`}>{session.error || '這個 QR 碼已經失效，請個案關掉再按一次「請專業人員協助設定」'}</div>}
+        {assist?.sid && session.state === 'bad' && <ProScanner onFound={onScanned} />}
         {assist?.sid && session.state === 'ready' && !work && (
           <div className={`${card} space-y-3`}>
             <div className="text-lg font-black text-gray-900">已連上個案</div>
@@ -2957,6 +3055,7 @@ const ProApp = ({ assist }) => {
             <p className="text-gray-700">請個案在 App 上看一下改變，按「套用」就完成了。{work.consent ? '這次的設定已存到下面的「設定紀錄」。' : '這次沒有勾選同意留存，所以沒有存紀錄。'}</p>
           </div>
         )}
+        {work && sent && <ProScanner onFound={onScanned} />}
         <div className={`${card} space-y-3`}>
           <div className="flex items-center justify-between"><div className="text-lg font-black text-gray-900">設定紀錄（{records.length}）</div>
             <label className="flex items-center gap-2 text-sm font-bold text-gray-700"><input type="checkbox" checked={autoClear} onChange={(e) => { setAutoClear(e.target.checked); proSet('medcare-pro-autoclear', e.target.checked); }} />30 天後自動清除</label></div>

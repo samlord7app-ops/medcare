@@ -108,4 +108,9 @@ if (enabled) { process.on('SIGTERM', onExit); process.on('SIGINT', onExit); }
 
 status.enabled = enabled;
 const getStatus = () => ({ ...status, pending: pending.size });
-module.exports = { enabled, pull, save, remove, flush, getStatus };
+// 短期暫存（專業人員協助設定的一次性代碼）：存在 Upstash，伺服器重開或重新部署也不會不見；到期自動刪除
+async function kvSet(key, obj, ttlMs) { if (!enabled) return; await redis(['SET', PREFIX + key, JSON.stringify(obj), 'PX', String(Math.max(1000, Math.round(ttlMs)))]); }
+async function kvGet(key) { if (!enabled) return null; const j = await redis(['GET', PREFIX + key]); try { return typeof j.result === 'string' ? JSON.parse(j.result) : null; } catch (e) { return null; } }
+async function kvDel(key) { if (!enabled) return; await redis(['DEL', PREFIX + key]); }
+
+module.exports = { enabled, pull, save, remove, flush, getStatus, kvSet, kvGet, kvDel };
