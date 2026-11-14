@@ -1689,7 +1689,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                 <div className="text-5xl font-black mt-1">{doseSpeak(next)} {next.time}</div>
                 {refillCellsFor(data, next, today).length > 0 && <div className="mt-3 inline-block bg-white text-gray-900 rounded-xl px-3 py-1 text-3xl font-black">打開第 {refillCellsFor(data, next, today).join('、')} 格</div>}
                 {next.count > 1 && !refillCellsFor(data, next, today).length && <div className="mt-3 inline-block bg-white/20 rounded-xl px-3 py-1 text-xl font-black">藥盒{slotOf(next.slot).label}格・{cupWhere(next)}（{phaseOf(next.phase).label}）</div>}
-                <div className="text-xl mt-2 opacity-95">{next.meds.map((m) => m.name).join('、')}</div>
+                <div className="text-xl mt-2 opacity-95">{next.meds.map((m) => `${m.name}${m.look ? `（${m.look}）` : ''}`).join('、')}</div>
                 {nextSt === 'due' && (
                   <button onClick={() => markTaken(next.key)} className="mt-4 w-full bg-white text-orange-600 text-3xl font-black py-5 rounded-2xl active:scale-95 transition-all">我吃了</button>
                 )}
@@ -1734,6 +1734,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                                 <span className="text-2xl font-black text-gray-900">{m.name}</span>
                                 <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
                               </div>
+                              {m.look && <div className="text-xl font-bold text-gray-800 mt-1">外觀：{m.look}</div>}
                               <MedTags med={m} big />
                               <div className="text-base text-blue-600 font-bold mt-2">點我看注意事項 ›</div>
                             </button>
@@ -2357,10 +2358,11 @@ const makeMedPhoto = async (file) => {
 const MedThumb = ({ med, size = 'w-12 h-12' }) => (med?.photo
   ? <img src={med.photo} alt={`${med.name}的照片`} className={`${size} rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-200`} />
   : <div className={`${size} rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center shrink-0`}><PillIcon className="w-1/2 h-1/2" /></div>);
-const PhotoPick = ({ onPick, className, children }) => (
+// camera：直接開相機；不加就是讓手機選「相機或相簿／檔案」（上傳圖片）
+const PhotoPick = ({ onPick, className, children, camera = false }) => (
   <label className={className}>
     {children}
-    <input type="file" accept="image/*" capture="environment" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { onPick(await makeMedPhoto(f)); } catch (err) { console.warn('照片讀不到', err); } }} />
+    <input type="file" accept="image/*" {...(camera ? { capture: 'environment' } : {})} className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { onPick(await makeMedPhoto(f)); } catch (err) { console.warn('照片讀不到', err); } }} />
   </label>
 );
 
@@ -2418,7 +2420,10 @@ const MedEditor = ({ med, onSave, onClose }) => {
           <span className="font-bold text-gray-700">藥品照片（選填，補藥和長輩找藥時會顯示）</span>
           <div className="flex items-center gap-3 mt-1">
             <MedThumb med={m} size="w-20 h-20" />
-            <PhotoPick onPick={(url) => set('photo', url)} className="flex-1 text-center bg-blue-50 text-blue-700 font-black py-3 rounded-xl cursor-pointer">{m.photo ? '換一張照片' : '📷 拍藥品照片'}</PhotoPick>
+            <div className="flex-1 grid grid-cols-2 gap-2">
+              <PhotoPick camera onPick={(url) => set('photo', url)} className="text-center bg-blue-50 text-blue-700 font-black py-3 rounded-xl cursor-pointer">📷 拍照</PhotoPick>
+              <PhotoPick onPick={(url) => set('photo', url)} className="text-center bg-blue-50 text-blue-700 font-black py-3 rounded-xl cursor-pointer">🖼 上傳圖片</PhotoPick>
+            </div>
             {m.photo && <button type="button" onClick={() => set('photo', '')} className="px-3 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold text-sm">移除</button>}
           </div>
         </div>
@@ -2774,7 +2779,8 @@ const CellMedRows = ({ c, byId, big = false, extra }) => (
           <MedThumb med={m} size={big ? 'w-14 h-14' : 'w-10 h-10'} />
           <div className="flex-1 min-w-0">
             <div className={`${big ? 'text-lg' : 'text-base'} font-black text-gray-900 leading-tight`}>{m.name}</div>
-            <div className="text-sm text-gray-600">{x.qty !== undefined ? <b className="text-blue-700">放 {fmtQty(x.qty)} 顆</b> : <span>{(m.slots || []).length ? `${slotsText(m.slots)}吃 ${m.dose || ''}` : '需要時吃'}</span>}{m.look ? `・${m.look}` : ''}</div>
+            <div className="text-sm text-gray-600">{x.qty !== undefined ? <b className="text-blue-700">放 {fmtQty(x.qty)} 顆</b> : <span>{(m.slots || []).length ? `${slotsText(m.slots)}吃 ${m.dose || ''}` : '需要時吃'}</span>}</div>
+            {m.look && <div className="text-sm font-bold text-gray-800">外觀：{m.look}</div>}
           </div>
           {extra?.(m)}
         </div>
@@ -2815,7 +2821,7 @@ const RefillSheet = ({ data, onClose }) => {
           <thead><tr className="text-left border-b-2 border-gray-800"><th className="py-1 pr-2 w-12">格號</th><th className="py-1 pr-2">什麼時候拿</th><th className="py-1">裡面放什麼</th></tr></thead>
           <tbody>
             {p.cells.map((c) => (
-              <tr key={c.no} className="border-b border-gray-200 align-top"><td className="py-1.5 pr-2 text-lg font-black">{c.no}</td><td className="py-1.5 pr-2">{cellWhen(c, p, data.settings) || c.label}</td><td className="py-1.5">{c.meds.map((x) => byId[x.id] && <div key={x.id} className="flex items-center gap-2 py-0.5">{byId[x.id].photo && <img src={byId[x.id].photo} alt="" className="w-8 h-8 rounded object-cover" />}<span><b>{byId[x.id].name}</b>{x.qty !== undefined ? ` ${fmtQty(x.qty)} 顆` : ''}</span></div>)}</td></tr>
+              <tr key={c.no} className="border-b border-gray-200 align-top"><td className="py-1.5 pr-2 text-lg font-black">{c.no}</td><td className="py-1.5 pr-2">{cellWhen(c, p, data.settings) || c.label}</td><td className="py-1.5">{c.meds.map((x) => byId[x.id] && <div key={x.id} className="flex items-center gap-2 py-0.5">{byId[x.id].photo && <img src={byId[x.id].photo} alt="" className="w-8 h-8 rounded object-cover" />}<span><b>{byId[x.id].name}</b>{x.qty !== undefined ? ` ${fmtQty(x.qty)} 顆` : ''}{byId[x.id].look ? `（${byId[x.id].look}）` : ''}</span></div>)}</td></tr>
             ))}
           </tbody>
         </table>
@@ -2944,7 +2950,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             {meds.map((m) => (
               <div key={m.id} className={`rounded-2xl border-2 p-3 ${skip[m.id] ? 'border-gray-200 bg-gray-50 opacity-60' : ok[m.id] ? 'border-green-400 bg-green-50' : 'border-gray-200'}`}>
                 <div className="flex gap-3 items-start">
-                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-16 h-16" />{!m.photo && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">拍照</span>}</PhotoPick>
+                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-16 h-16" />{!m.photo && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
                   <div className="min-w-0">
                     <div className="text-lg font-black text-gray-900 leading-tight">{m.name} <span className="text-base font-bold text-gray-600">{m.dose}</span></div>
                     <div className="text-sm text-gray-700">{(m.slots || []).length ? `${slotsText(m.slots)}・${m.meal || ''}` : '需要時才吃'}{m.look ? `・外觀：${m.look}` : ''}</div>
@@ -3047,10 +3053,17 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
           <div className={`${card} space-y-4`}>
             {head(4, `一包一包放（${Object.keys(placed).length}/${steps.length}）`)}
             {serverMode && (
-              <label className={`w-full flex items-center justify-center gap-2 font-black py-3 rounded-2xl ${snap.busy ? 'bg-gray-200 text-gray-500' : 'bg-blue-50 text-blue-700'}`}>
-                <CameraIcon className="w-5 h-5" />{snap.busy ? '辨識中…' : '照這包藥袋，告訴我放哪一格'}
-                <input type="file" accept="image/*" capture="environment" className="hidden" disabled={snap.busy} onChange={(e) => { snapBag(e.target.files?.[0]); e.target.value = ''; }} />
-              </label>
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-gray-700">{snap.busy ? '辨識中…' : '照這包藥袋，告訴我放哪一格'}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[[true, '📷 拍照'], [false, '🖼 上傳圖片']].map(([cam, l]) => (
+                    <label key={l} className={`flex items-center justify-center font-black py-3 rounded-2xl cursor-pointer ${snap.busy ? 'bg-gray-200 text-gray-500' : 'bg-blue-50 text-blue-700'}`}>
+                      {l}
+                      <input type="file" accept="image/*" {...(cam ? { capture: 'environment' } : {})} className="hidden" disabled={snap.busy} onChange={(e) => { snapBag(e.target.files?.[0]); e.target.value = ''; }} />
+                    </label>
+                  ))}
+                </div>
+              </div>
             )}
             {snap.msg && <div className="text-sm font-bold text-blue-800">{snap.msg}</div>}
             <div className="rounded-2xl bg-blue-600 text-white p-4">
@@ -3059,7 +3072,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 {s.medId && byId[s.medId]?.photo && <img src={byId[s.medId].photo} alt={`${s.title}的照片`} className="w-20 h-20 rounded-xl object-cover border-2 border-white shrink-0" />}
                 <div className="text-2xl font-black">{s.title} {s.medId && <span className="text-lg">{byId[s.medId]?.dose}</span>}</div>
               </div>
-              {s.medId && byId[s.medId]?.look && <div className="text-sm opacity-90">外觀：{byId[s.medId].look}</div>}
+              {s.medId && byId[s.medId]?.look && <div className="mt-1 inline-block bg-white/20 rounded-lg px-2 py-0.5 text-lg font-bold">外觀：{byId[s.medId].look}</div>}
+              {s.kind === 'packet' && <div className="text-sm opacity-90">{inUse.filter((m) => (m.slots || []).includes(s.slot) && !bagReason(m)).map((m) => `${m.name}${m.look ? `（${m.look}）` : ''}`).join('、')}</div>}
               <div className="text-3xl font-black mt-2">放第 {s.cells.length > 6 ? `${s.cells.slice(0, 3).join('、')}…${s.cells[s.cells.length - 1]}` : s.cells.join('、')} 格</div>
               <div className="text-lg font-bold">{s.each}{s.total ? `，${s.total}` : ''}</div>
             </div>
@@ -3072,7 +3086,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               <div className="text-xs font-bold text-gray-500">全部藥包（點一下跳過去）</div>
               {steps.map((x, i) => (
                 <button key={x.key} onClick={() => setPlaceIdx(i)} className={`w-full text-left rounded-xl px-3 py-2 text-sm flex justify-between ${i === placeIdx ? 'bg-blue-50 border-2 border-blue-300' : 'bg-gray-50'}`}>
-                  <span className="font-bold text-gray-800">{placed[x.key] ? '✓ ' : ''}{x.title}</span><span className="text-gray-500">格 {x.cells.length > 4 ? `${x.cells[0]}…${x.cells[x.cells.length - 1]}` : x.cells.join('、')}</span>
+                  <span className="min-w-0"><span className="font-bold text-gray-800">{placed[x.key] ? '✓ ' : ''}{x.title}</span>{x.medId && byId[x.medId]?.look && <span className="block text-xs text-gray-500">外觀：{byId[x.medId].look}</span>}</span><span className="text-gray-500 shrink-0">格 {x.cells.length > 4 ? `${x.cells[0]}…${x.cells[x.cells.length - 1]}` : x.cells.join('、')}</span>
                 </button>
               ))}
             </div>
@@ -3089,7 +3103,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               return (
                 <div key={m.id} className="flex items-center justify-between gap-2 border-b border-gray-100 pb-2">
                   <MedThumb med={m} size="w-10 h-10" />
-                  <div className="min-w-0 flex-1"><div className="font-black text-gray-900">{m.name}</div><div className="text-xs text-gray-500">原本記錄 {hasStock(m) ? `${fmtQty(m.stock)} 顆` : '—'}{q ? `・這次分進格子 ${fmtQty(q)} 顆` : ''}</div></div>
+                  <div className="min-w-0 flex-1"><div className="font-black text-gray-900">{m.name}</div>{m.look && <div className="text-xs font-bold text-gray-700">外觀：{m.look}</div>}<div className="text-xs text-gray-500">原本記錄 {hasStock(m) ? `${fmtQty(m.stock)} 顆` : '—'}{q ? `・這次分進格子 ${fmtQty(q)} 顆` : ''}</div></div>
                   <input type="number" min="0" step="0.5" inputMode="decimal" value={stockIn[m.id] ?? ''} placeholder={hasStock(m) ? fmtQty(m.stock) : '顆數'} onChange={(e) => setStockIn((x) => ({ ...x, [m.id]: e.target.value }))} className="w-24 border-2 border-gray-200 rounded-xl px-2 py-2 text-right" aria-label={`${m.name} 總共幾顆`} />
                 </div>
               );

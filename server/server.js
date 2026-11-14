@@ -67,6 +67,8 @@ const cfg = {
   operatorContact: (process.env.OPERATOR_CONTACT || '').trim() || 'LINE 官方帳號「用藥小幫手」留言',
   // 處方箋 AI 辨識（選配）：金鑰只放在伺服器，不會出現在網頁裡
   geminiKey: process.env.GEMINI_API_KEY || fileCfg.geminiKey || '',
+  // 藥品辨識服務（拍處方箋／藥袋）：預設用 drug-info-agent；設 VISION_URL=off 關掉，改用 Gemini
+  visionUrl: (() => { const v = String(process.env.VISION_URL ?? fileCfg.visionUrl ?? 'https://drug-info-agent.onrender.com/vision').trim(); return /^(off|none)$/i.test(v) ? '' : v; })(),
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3-flash-preview',
   geminiApi: process.env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com',
 };
@@ -780,6 +782,81 @@ async function parsePrescriptionAI(imageB64, mime) {
   return { medications: meds, lines };
 }
 
+// ---------- 藥品辨識服務（drug-info-agent /vision）：回傳藥品品項、用法、注意事項、外觀 ----------
+// 對方的欄位名稱可能不同，這裡盡量都認得，整理成 App 用的格式；辨識結果一定要再由人逐項確認才會匯入
+const pickStr = (o, keys, n = 200) => {
+  for (const k of keys) {
+    const v = o?.[k];
+    if (v === undefined || v === null || v === '') continue;
+    const t = Array.isArray(v) ? v.map((x) => (typeof x === 'object' ? Object.values(x || {}).join(' ') : x)).join('、') : typeof v === 'object' ? Object.values(v).filter((x) => typeof x === 'string' || typeof x === 'number').join(' ') : String(v);
+    if (t.trim()) return t.trim().slice(0, n);
+  }
+  return '';
+};
+function normVisionResult(j) {
+  const unwrap = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? o : null);
+  const root = unwrap(j?.data) || unwrap(j?.result) || unwrap(j?.output) || j;
+  const cands = [root, j].flatMap((o) => (Array.isArray(o) ? [o] : o ? [o.medications, o.meds, o.drugs, o.items, o.results, o.medicines, o.drug_list, o.drugList, o.prescriptions, o.data] : []));
+  const list = cands.find(Array.isArray) || [];
+  const meds = list.filter((m) => m && typeof m === 'object').slice(0, 20).map((m) => {
+    const name = pickStr(m, ['name', 'drug_name', 'drugName', 'name_zh', 'nameZh', 'zh_name', 'chinese_name', '藥名', '品名', '藥品名稱', '商品名', 'brand_name', 'brandName', 'name_en', 'english_name', 'en_name'], 80);
+    const usage = pickStr(m, ['usage', 'usageEvidence', 'directions', 'sig', 'instruction', 'instructions', '用法', '用法用量', 'how_to_take', 'administration', 'dosage_instructions'], 200);
+    const dose = pickStr(m, ['dose', 'dosage', 'per_dose', 'perDose', '劑量', '每次', '每次用量', 'amount'], 40);
+    const freq = pickStr(m, ['frequency', 'freq', '頻次', '頻率', '次數', 'times_per_day'], 40);
+    const meal = pickStr(m, ['meal', 'timing', 'meal_timing', '服用時間', '飯前飯後', 'when'], 40);
+    const days = pickStr(m, ['days', 'duration', '天數', '日數', 'days_supply', 'total_days'], 40);
+    return {
+      source: 'vision', name,
+      nameEvidence: pickStr(m, ['nameEvidence', 'raw_name', 'original_name', 'raw'], 120) || name,
+      usageEvidence: [usage, ...[dose, freq, meal].filter((x) => x && !usage.includes(x))].filter(Boolean).join(' ').slice(0, 240),
+      daysEvidence: days, dose, freqText: freq, mealText: meal,
+      notes: pickStr(m, ['notes', 'note', 'precautions', 'precaution', 'cautions', 'caution', 'warnings', 'warning', 'attention', 'side_effects', 'sideEffects', '注意事項', '警語', '副作用'], 300),
+      look: pickStr(m, ['appearance', 'look', 'shape_color', 'shapeColor', '外觀', 'imprint', 'description'], 120),
+      ingredient: pickStr(m, ['ingredient', 'ingredients', 'generic_name', 'genericName', '成分', '主成分', '學名'], 120),
+      licenseNo: pickStr(m, ['license', 'licenseNo', 'license_no', 'permit', 'permit_no', '許可證字號'], 40),
+      indication: pickStr(m, ['indication', 'indications', 'purpose', 'use', '適應症', '用途'], 160),
+    };
+  }).filter((m) => m.name);
+  const rawText = typeof root?.raw_text === 'string' ? root.raw_text : typeof root?.text === 'string' ? root.text : typeof root?.ocr_text === 'string' ? root.ocr_text : '';
+  const lines = (Array.isArray(root?.lines) ? root.lines.map(String) : rawText.split('\n')).filter(Boolean).map((l) => l.slice(0, 200)).slice(0, 120);
+  return { medications: meds, lines, source: 'vision' };
+}
+async function parseVision(imageB64, mime) {
+  const call = async (asForm) => {
+    let body; const headers = { Accept: 'application/json' };
+    if (asForm) {
+      body = new FormData();
+      body.append('file', new Blob([Buffer.from(imageB64, 'base64')], { type: mime }), 'prescription.jpg');
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({ image: imageB64, image_base64: imageB64, mime, mime_type: mime });
+    }
+    const r = await fetch(cfg.visionUrl, { method: 'POST', headers, body, signal: AbortSignal.timeout(90000) });
+    const t = await r.text();
+    let j = null; try { j = JSON.parse(t); } catch (e) {}
+    return { r, j, t };
+  };
+  let { r, j, t } = await call(false);
+  if (!r.ok && [400, 405, 415, 422].includes(r.status)) ({ r, j, t } = await call(true));   // 對方要的是上傳檔案（multipart）
+  if (!r.ok) {
+    const why = j?.error || j?.detail || j?.message;
+    throw new Error(`藥品辨識服務錯誤 ${r.status}${why ? `：${String(typeof why === 'string' ? why : JSON.stringify(why)).slice(0, 120)}` : ''}`);
+  }
+  if (!j) throw new Error(`藥品辨識服務回傳的不是 JSON：${t.slice(0, 80)}`);
+  const out = normVisionResult(j);
+  if (!out.medications.length) console.warn('藥品辨識服務沒有回傳藥品，原始回應開頭：', t.slice(0, 300));
+  return out;
+}
+// 拍處方箋／藥袋：先用藥品辨識服務，失敗再用 Gemini（有設定的話）
+async function parseRx(imageB64, mime) {
+  let err = null;
+  if (cfg.visionUrl) {
+    try { return await parseVision(imageB64, mime); } catch (e) { err = e; console.warn('藥品辨識服務失敗', e.message); }
+  }
+  if (cfg.geminiKey) return parsePrescriptionAI(imageB64, mime);
+  throw err || new Error('伺服器沒有設定藥品辨識服務');
+}
+
 // ---------- 專業人員協助設定：一次性暫存（只存在記憶體，內容是手機加密過的，伺服器解不開） ----------
 // 個案開代碼 → 10 分鐘內要被掃；被掃到後延長到 60 分鐘讓專業人員設定；傳回的設定被個案取走就刪除
 const ASSIST_SCAN_MS = 10 * 60000;
@@ -824,12 +901,12 @@ async function handleAssistPublic(req, res, sid, sub) {
     return send(res, 200, { ok: true });
   }
   if (sub === '/parse') {
-    if (!cfg.geminiKey) return send(res, 503, { error: '伺服器未設定 GEMINI_API_KEY' });
+    if (!cfg.visionUrl && !cfg.geminiKey) return send(res, 503, { error: '伺服器沒有設定藥品辨識服務' });
     if (++a.parses > 20) return send(res, 429, { error: '這次協助照太多張了' });
     await assistPut(sid, a);
     const body = await readJsonBody(req);
     if (!body.image) return send(res, 400, { error: '沒有照片' });
-    try { return send(res, 200, await parsePrescriptionAI(body.image, body.mime || 'image/jpeg')); }
+    try { return send(res, 200, await parseRx(body.image, body.mime || 'image/jpeg')); }
     catch (e) { console.warn('處方箋辨識失敗（協助）', e.message); return send(res, 502, { error: e.message }); }
   }
   return send(res, 404, { error: '找不到' });
@@ -1220,11 +1297,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { payload: a.payload });
     }
     if (p === '/api/prescription/parse' && req.method === 'POST') {
-      if (!cfg.geminiKey) return send(res, 503, { error: '伺服器未設定 GEMINI_API_KEY' });
+      if (!cfg.visionUrl && !cfg.geminiKey) return send(res, 503, { error: '伺服器沒有設定藥品辨識服務' });
       const body = await readJsonBody(req);
       if (!body.image) return send(res, 400, { error: '沒有照片' });
       try {
-        const out = await parsePrescriptionAI(body.image, body.mime || 'image/jpeg');
+        const out = await parseRx(body.image, body.mime || 'image/jpeg');
         return send(res, 200, out);
       } catch (e) {
         console.warn('處方箋辨識失敗', e.message);
@@ -1257,6 +1334,7 @@ server.listen(cfg.port, () => {
   if (onCloud) console.log(`  叫醒網址（給 UptimeRobot、Better Stack）：${base}/healthz`);
   console.log(`  資料保存：${storage.enabled ? 'Upstash 雲端備份（重開不會遺失）' : process.env.RENDER ? '⚠ 只存在 Render 暫存空間，重開會清空（建議設定 UPSTASH_REDIS_REST_URL／TOKEN）' : '本機 data/ 資料夾'}`);
   console.log(`  手機推播：${webpush ? '已啟用' : '未啟用（請 npm install）'}`);
+  console.log(`  藥品辨識服務：${cfg.visionUrl || '未使用'}`);
   console.log(`  處方箋 AI 辨識：${cfg.geminiKey ? `已啟用（${cfg.geminiModel}）` : '未啟用（選配；沒設定時用手機本機辨識）'}`);
   if (cfg.lineToken && cfg.lineSecret) console.log(`  LINE：已設定（只發漏服通知），Webhook 網址 ${base}/api/line/webhook`);
   if (!cfg.publicUrl) console.log('\n  手機要收推播需 https：另開終端機執行 cloudflared tunnel --url http://localhost:' + cfg.port + '\n');
