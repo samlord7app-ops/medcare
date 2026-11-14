@@ -8,7 +8,7 @@
 | `index.html` | 已打包好的展示版，瀏覽器直接開就能用（單機展示模式） |
 | `server/` | 伺服器：兩支手機同步、伺服器定時提醒、手機通知欄推播（`server/public/` 內是同一份 App＋PWA 檔案） |
 | `processing/MedCareBridge/MedCareBridge.pde` | Processing 橋接器：WebSocket ⇄ 序列埠，並顯示三格藥盒畫面 |
-| `Render部署.md`、`render.yaml`、`server/boot.js`、`server/storage.js` | 免費上線（Render＋Upstash 雲端備份＋cron-job.org），全程用瀏覽器 |
+| `Render部署.md`、`render.yaml`、`server/boot.js`、`server/storage.js` | 免費上線（Render＋Upstash 雲端備份＋UptimeRobot／Better Stack 叫醒），全程用瀏覽器 |
 | `wokwi/` | Wokwi 線上模擬與麵包板接線圖 |
 | `arduino/MedCareBox/MedCareBox.ino` | Arduino 藥盒：蜂鳴器、早/中/晚/睡前 LED、紅綠燈、補藥燈（D11）、「我吃了」按鈕（長按＝藥盒已補充）、磁簧開關（選配） |
 
@@ -181,7 +181,9 @@ App 正開在畫面上時，會用原本的全螢幕＋語音提醒，不重複�
 1. 到了設定時間 → 第 1 次提醒（藍色全螢幕、嗶兩聲＋語音念出藥名與注意事項、Arduino 該時段 LED 閃＋蜂鳴器）
 2. 長輩按「等一下」→ 延後 10 分鐘；沒按「我吃了」→ 每 5 分鐘再提醒（紅色畫面、Arduino 快閃＋紅燈），並通知家屬「時間已到，尚未服用」
 3. 超過 30 分鐘仍未服用 → 記為漏服、通知家屬（App 通知＋聲音）、Arduino 紅燈恆亮
-4. 漏服後長輩端只提示「是否補吃請先問家人或藥師」，不提供補吃按鈕，以免重複服藥
+4. 漏服後長輩還是可以按「我吃了（晚吃）」：記成**晚吃**並記下時間（例如「晚吃 45 分」）；如果漏服的 LINE 已經發出，伺服器會再補發一則「已補吃」
+5. **提早吃**：只開放今天「下一杯」還沒到時間的藥，不限提早多久。比吃藥時間早 60 分鐘以上按，會先跳出確認（飯前、睡前的藥用紅色加註原因）；記錄標「提早吃」和早了幾分
+6. 藥盒實體按鈕：有該吃的藥 → 記錄；沒有但有漏服 → 記成晚吃；都還沒到 → 第一次按先語音提醒，10 秒內再按一次才記成提早吃
 
 「我吃了」有三種記錄方式：App 按鈕、Arduino 實體按鈕、打開藥盒（磁簧開關），紀錄中會標示來源。
 
@@ -262,7 +264,7 @@ AI 辨識失敗或沒設定金鑰時，會自動改用本機辨識。本機辨�
 
 ## 放上雲端（Render）
 
-照 `Render部署.md` 做，全程用瀏覽器：Upstash 建免費資料庫 → 程式碼放 GitHub → Render 用 Blueprint 建立（填 Upstash 的兩個值）→ UptimeRobot（每 5 分鐘，掛掉會通知）＋cron-job.org（每 10 分鐘，備援）叫醒 → 串 LINE。接藥盒的電腦改開 Logs 裡帶 `&hw=1` 的網址。
+照 `Render部署.md` 做，全程用瀏覽器：Upstash 建免費資料庫 → 程式碼放 GitHub → Render 用 Blueprint 建立（填 Upstash 的兩個值）→ UptimeRobot（每 5 分鐘，掛掉會通知）＋Better Stack（每 3 分鐘，備援，掛掉也會通知）叫醒 → 串 LINE。接藥盒的電腦改開 Logs 裡帶 `&hw=1` 的網址。
 
 資料（加密過的藥單與紀錄、通知訂閱、LINE 綁定、存取碼、推播金鑰）都會備份到 Upstash，Render 重開或重新部署不會遺失，也不用再執行 `gen-env.js`。App 每次打開都會重新登記手機通知，萬一伺服器資料被清空，通知也會自動恢復。
 

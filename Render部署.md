@@ -1,4 +1,4 @@
-# 免費上線：Render＋Upstash＋UptimeRobot＋cron-job.org（全程用瀏覽器，不用終端機）
+# 免費上線：Render＋Upstash＋UptimeRobot＋Better Stack（全程用瀏覽器，不用終端機）
 
 完成後會有一個固定的 https 網址，長輩和家人的手機都能用，App 沒打開也會收到提醒；有設定 LINE 的話也會傳 LINE。
 
@@ -8,7 +8,7 @@
 | Render | 跑伺服器（定時提醒、判定漏服、推播） | 免費方案 |
 | Upstash | 存資料（藥單、紀錄、通知訂閱、LINE 綁定） | 免費方案 |
 | UptimeRobot | 每 5 分鐘叫醒伺服器；伺服器掛掉時通知你 | 免費方案 |
-| cron-job.org | 每 10 分鐘再叫醒一次，當備援 | 免費 |
+| Better Stack | 每 3 分鐘再檢查一次，當備援；掛掉時也會通知你 | 免費方案 |
 | LINE 官方帳號 | LINE 提醒 | 輕用量方案免費（每月 200 則） |
 
 > **用藥資料不會被雲端看到**：藥名、劑量、庫存、備註、長輩稱呼、家屬密碼、家人提醒的內容，都會先在手機上用「家庭密碼」加密才上傳。Render 和 Upstash 只拿到看不懂的密文，看得懂的只有：早中晚幾點提醒、每一餐吃了沒、每種藥的療程起訖日（不含藥名）。手機跳通知時，藥名是手機自己從本機資料補上的；LINE 訊息只寫「早上吃藥時間到了」，不寫藥名。
@@ -73,7 +73,7 @@
 
 申請人後續自己設定家庭密碼、藥單、長輩手機，跟一般流程一樣。
 
-## 4. 設定叫醒服務：UptimeRobot＋cron-job.org（兩個都開）
+## 4. 設定叫醒服務：UptimeRobot＋Better Stack（兩個都開）
 
 Render 免費版閒置 15 分鐘就會休眠，休眠時不會提醒。兩個服務一起叫醒，一個出問題另一個還頂得住。
 
@@ -91,17 +91,17 @@ Render 免費版閒置 15 分鐘就會休眠，休眠時不會提醒。兩個服
 
 偶爾收到一次「Down」又馬上「Up」，通常是 Render 重開，等 1 分鐘就好。如果一直是 Down，請到 Render 的 Logs 查看原因。
 
-### 4-2. cron-job.org（備援：每 10 分鐘叫醒）
+### 4-2. Better Stack（備援：每 3 分鐘檢查，掛掉也會通知你）
 
-1. 到 https://cron-job.org → **Sign up** 免費註冊並登入。
-2. **Create cronjob**：
-   - Title：`medcare`
-   - URL：同一個「叫醒網址」（結尾是 `/healthz`）
-   - Execution schedule：**Every 10 minutes**
-3. 在同一頁的 **Notifications** 打開 **Notify me when … the job fails** 和 **… the job is disabled**。
-4. 按 **Create**。之後在 cron-job.org 的紀錄裡，應該每 10 分鐘看到一次成功。
+1. 到 https://betterstack.com → 註冊免費帳號並登入，進入 **Uptime**。
+2. 按 **Create monitor**：
+   - Alert us when：**URL becomes unavailable**
+   - URL to monitor：同一個「叫醒網址」（結尾是 `/healthz`）
+   - Check frequency：**3 minutes**（免費方案最短 3 分鐘）
+3. 在 **On-call escalation** 勾選 **E-mail**；想要手機通知的話，可以另外裝 Better Stack App 並登入同一個帳號。
+4. 按 **Create monitor**。之後在 Better Stack 的監測頁，應該每 3 分鐘看到一次成功（Up）。
 
-> cron-job.org 連續失敗超過 25 次會自動停用這個工作。收到「job disabled」的信時，等伺服器恢復後，回 cron-job.org 把它重新打開（Enable）。
+> 偶爾收到一次「Incident」又馬上「Resolved」，通常是 Render 重開，等 1 分鐘就好。
 
 兩個服務都只呼叫 `/healthz`，不會讀到任何用藥資料，也不會多用 Render 的免費時數。
 
@@ -161,7 +161,7 @@ Render 免費版閒置 15 分鐘就會休眠，休眠時不會提醒。兩個服
 
 ## 免費方案的限制
 
-- **偶爾會晚到**：Render 免費版「隨時可能重開」，重開要 30～60 秒；兩個叫醒服務都失敗的那段時間也不會提醒（UptimeRobot 會通知你）。伺服器醒來後會補判定，但「時間到」那一則可能晚幾分鐘。
+- **偶爾會晚到**：Render 免費版「隨時可能重開」，重開要 30～60 秒；兩個叫醒服務都失敗的那段時間也不會提醒（UptimeRobot 和 Better Stack 都會通知你）。伺服器醒來後會補判定，但「時間到」那一則可能晚幾分鐘。
 - **每月 750 小時**：一個服務整個月開著約 744 小時，剛好夠。**不要在同一個 Render 帳號再開第二個免費服務**，不然時數會不夠，月底會被暫停。
 - **Upstash 免費**：每月 50 萬次指令、250MB。這個 App 一天大約幾百次，用不完。
 - **LINE 免費**：每月 200 則主動推播，所有長輩共用。只有漏服通知會用 LINE（每位綁定的家屬各算一則；同一餐飯前、隨餐、飯後合併成一則）；長輩回「我吃了」「今天」不算。

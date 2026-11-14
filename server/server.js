@@ -150,7 +150,7 @@ function sanitizeWire(d) {
     settings,
     meds: (Array.isArray(d.meds) ? d.meds : []).map((m) => pickKeys(m, ['id', 'slots', 'meal', 'startDate', 'endDate'])).map((m) => (m.meal && !['飯前', '隨餐', '飯後', '睡前', '不限'].includes(m.meal) ? { ...m, meal: '' } : m)),
     logs: d.logs && typeof d.logs === 'object' ? d.logs : {},
-    events: (Array.isArray(d.events) ? d.events : []).slice(0, 200).map((e) => pickKeys(e, ['id', 'type', 'slot', 'at', 'source', 'key', 'enc'])),
+    events: (Array.isArray(d.events) ? d.events : []).slice(0, 200).map((e) => pickKeys(e, ['id', 'type', 'slot', 'at', 'source', 'key', 'enc', 'timing', 'offMin'])),
     calls: (Array.isArray(d.calls) ? d.calls : []).slice(0, 200).map((c) => pickKeys(c, ['id', 'at', 'slot', 'ack', 'ackAt', 'took', 'enc'])),
     snooze: d.snooze,
     refillNotified: d.refillNotified && typeof d.refillNotified === 'object' ? d.refillNotified : {},
@@ -343,10 +343,16 @@ function markTaken(T, key0, source) {
   if (!d) return false;
   const key = resolveDoseKey(d, key0);
   if (!key || d.logs?.[k]?.[key]?.status === 'taken') return false;
+  // 漏服之後才按 → 晚吃；比吃藥時間早 60 分鐘以上 → 提早吃（都記下差幾分鐘）
+  const prev = d.logs?.[k]?.[key];
+  const dose = allDoses(d, k).find((x) => x.key === key);
+  const diff = dose ? nowMin(new Date()) - toMin(dose.time) : 0;
+  const timing = prev?.status === 'missed' ? 'late' : diff < -60 ? 'early' : '';
+  const t = timing ? { timing, offMin: Math.abs(diff) } : {};
   commit(T, (dd) => ({
     ...dd,
-    logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [key]: { status: 'taken', at: new Date().toISOString(), source } } },
-    events: addEvent(dd.events, { type: 'taken', slot: key, source }),
+    logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [key]: { ...(prev || {}), status: 'taken', at: new Date().toISOString(), source, ...t } } },
+    events: addEvent(dd.events, { type: 'taken', slot: key, source, ...t }),
   }));
   return key;
 }
@@ -372,6 +378,21 @@ async function lineMissedSummary(T, k) {
     await lineTo(T, 'family', line);
     console.log(`LINE 漏服通知 ${label(T)} ${s.label}（合併 ${doses.length} 杯）`);
   }
+}
+
+// 漏服通知發出後，長輩又按了「我吃了」（晚吃）：補發一則 LINE，讓家人知道已經吃了
+async function lineLateFollowup(T, k) {
+  const d = T.store.data;
+  const logs = d?.logs?.[k] || {};
+  const done = allDoses(d, k).filter((x) => { const r = logs[x.key]; return r && r.status === 'taken' && r.timing === 'late' && r.line === 'sent' && !r.lateLine; });
+  if (!done.length) return;
+  commit(T, (dd) => ({
+    ...dd,
+    logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), ...Object.fromEntries(done.map((x) => [x.key, { ...dd.logs[k][x.key], lateLine: 'sent' }])) } },
+  }));
+  const lines = done.map((x) => { const r = logs[x.key]; const t = new Date(r.at); return `${doseLabel(x)}（${x.time}）：${pad(t.getHours())}:${pad(t.getMinutes())} 晚吃`; });
+  await lineTo(T, 'family', `【已補吃】${label(T)}\n${lines.join('\n')}`);
+  console.log(`LINE 晚吃通知 ${label(T)}（${done.length} 杯）`);
 }
 
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
@@ -478,6 +499,7 @@ async function tick(T) {
     }
   }
   await lineMissedSummary(T, k);
+  await lineLateFollowup(T, k);
 }
 
 // 客戶端改了資料 → 找出需要通知的變化（都只走手機推播）

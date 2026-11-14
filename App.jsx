@@ -915,6 +915,8 @@ const Toast = ({ msg, low = false }) => msg ? (
 const StatusBadge = ({ status, big = false }) => {
   const map = {
     taken: ['已服用', 'bg-green-100 text-green-700'],
+    takenLate: ['晚吃', 'bg-orange-100 text-orange-700'],
+    takenEarly: ['提早吃', 'bg-blue-100 text-blue-700'],
     missed: ['漏服', 'bg-red-100 text-red-700'],
     due: ['該吃了', 'bg-orange-100 text-orange-700 animate-pulse'],
     upcoming: ['尚未到', 'bg-gray-100 text-gray-500'],
@@ -943,6 +945,15 @@ const doseStatus = (data, dose, day = dateKey(), now = new Date()) => {
   if (data.installedAt && dueAt.getTime() < new Date(data.installedAt).getTime() - 60000) return 'before';
   return 'due';
 };
+// 單杯的顯示狀態：吃了的再分「晚吃」（漏服後才按）、「提早吃」（提早 60 分鐘以上按）
+const doseBadge = (data, dose, day = dateKey(), now = new Date()) => {
+  const st = doseStatus(data, dose, day, now);
+  const t = doseRec(data.logs, day, dose)?.timing;
+  return st === 'taken' && t ? (t === 'late' ? 'takenLate' : 'takenEarly') : st;
+};
+// 吃藥時間的備註，例如「（晚吃 45 分）」「（提早 2 小時 10 分）」
+const minText = (n) => { const m = Math.round(Math.abs(Number(n) || 0)); return m >= 60 ? `${Math.floor(m / 60)} 小時${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分`; };
+const takenNote = (rec) => (rec?.timing === 'late' ? `（晚吃 ${minText(rec.offMin)}）` : rec?.timing === 'early' ? `（提早 ${minText(rec.offMin)}）` : '');
 // 整個時段的狀態（分杯時合併）：全部吃了才算已服用；有該吃的優先顯示
 const slotStatus = (data, slotKey, day = dateKey(), now = new Date()) => {
   const doses = dosesForSlot(data, slotKey, day);
@@ -1232,6 +1243,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
   const [tab, setTab] = useState('today');
   const [alarm, setAlarm] = useState(() => (OPEN_DOSE ? { kind: 'dose', slot: OPEN_DOSE, count: 1, fromNotice: true } : null));
   const [detail, setDetail] = useState(null);
+  const [earlyAsk, setEarlyAsk] = useState(null);   // 提早 60 分鐘以上按「我吃了」→ 先確認
   const [askPreset, setAskPreset] = useState(null);
   const [now, setNow] = useState(new Date());
   const [toast, setToast] = useState('');
@@ -1261,15 +1273,25 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   // ---- 記錄服藥 ----
   // key 是某一杯（例如 'morning.pre'）；只給時段（家屬附時段的提醒）時，換成這個時段現在該吃的那一杯
+  // 漏服之後再按 → 記成「晚吃」並記下時間；比吃藥時間早 60 分鐘以上按 → 記成「提早吃」
   const markTaken = useCallback((key0, source = 'app') => {
     const k = dateKey();
     const key = resolveDoseKey(dataRef.current, key0) || key0;
-    update((d) => (d.logs?.[k]?.[key]?.status === 'taken' ? d : {
-      ...d,
-      logs: { ...d.logs, [k]: { ...(d.logs[k] || {}), [key]: { status: 'taken', at: new Date().toISOString(), source } } },
-      meds: consumeStock(d.meds, key, k),     // 有記數量的藥自動扣掉這次吃的量
-      events: addEvent(d.events, { type: 'taken', slot: key, source }),
-    }));
+    const dose = allDoses(dataRef.current, k).find((x) => x.key === key);
+    const diff = dose ? nowMin(new Date()) - toMin(dose.time) : 0;   // 正數＝晚了幾分，負數＝提早幾分
+    update((d) => {
+      const prev = d.logs?.[k]?.[key];
+      if (prev?.status === 'taken') return d;
+      const timing = prev?.status === 'missed' ? 'late' : diff < -60 ? 'early' : '';
+      const t = timing ? { timing, offMin: Math.abs(diff) } : {};
+      return {
+        ...d,
+        // 保留漏服時的欄位（例如 LINE 已通知），伺服器據此補發「已晚吃」
+        logs: { ...d.logs, [k]: { ...(d.logs[k] || {}), [key]: { ...(prev || {}), status: 'taken', at: new Date().toISOString(), source, ...t } } },
+        meds: consumeStock(d.meds, key, k),     // 有記數量的藥自動扣掉這次吃的量
+        events: addEvent(d.events, { type: 'taken', slot: key, source, ...t }),
+      };
+    });
     hwRef.current?.(`TAKEN,${hwSlot(keySlot(key))}`);
     closeDoseNotices(key);
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'taken', tag: `dose-${k}-${key}` }); } catch (e) {}
@@ -1301,6 +1323,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   // ---- 硬體 ----
   const hwRef = useRef(null);
+  const earlyBtnRef = useRef(null);   // 藥盒按鈕提早吃：第一次按先提醒，10 秒內再按一次才記錄
   const hwResync = useRef(null);
   const onHwMessage = useCallback((line) => {
     const [cmd] = line.split(',');
@@ -1308,9 +1331,24 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
     if (cmd === 'BTN' || cmd === 'BOX_OPEN') {
       // 實體按鈕／打開藥盒：記錄目前該吃的時段
       if (a?.kind === 'call') { ackCall(a, !!a.slot); return; }
-      const due = a?.slot || allDoses(dataRef.current).find((x) => doseStatus(dataRef.current, x) === 'due')?.key;
-      if (due) markTaken(due, cmd === 'BTN' ? 'arduino' : 'pillbox');
-      else showToast('現在沒有需要吃的藥');
+      const dd = dataRef.current;
+      const src = cmd === 'BTN' ? 'arduino' : 'pillbox';
+      const list = [...allDoses(dd)].sort((x, y) => toMin(x.time) - toMin(y.time));
+      const due = a?.slot || list.find((x) => doseStatus(dd, x) === 'due')?.key;
+      if (due) { markTaken(due, src); return; }
+      if (cmd !== 'BTN') { showToast('現在沒有需要吃的藥'); return; }
+      // 漏服之後才按：記成晚吃（最近的一杯）
+      const missed = list.filter((x) => doseStatus(dd, x) === 'missed').pop();
+      if (missed) { markTaken(missed.key, src); return; }
+      // 還沒到時間：10 秒內再按一次才記成提早吃，避免不小心碰到
+      const up = list.find((x) => doseStatus(dd, x) === 'upcoming');
+      if (!up) { showToast('今天的藥都處理好了'); return; }
+      const pend = earlyBtnRef.current;
+      if (pend && pend.key === up.key && Date.now() - pend.at < 10000) { earlyBtnRef.current = null; markTaken(up.key, src); return; }
+      earlyBtnRef.current = { key: up.key, at: Date.now() };
+      const ahead = toMin(up.time) - nowMin(new Date());
+      triggerAudio(`還沒到吃藥時間，離${doseLabel(up)}還有${minText(ahead)}。如果要提早吃，請在 10 秒內再按一次。`, 1);
+      showToast('還沒到吃藥時間：10 秒內再按一次，記成提早吃');
     }
     if (cmd === 'READY') { hwResync.current?.(); return; }
     if (cmd === 'BTN_LONG') {
@@ -1525,6 +1563,13 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
 
   const today = dateKey(now);
   const todayDoses = allDoses(data, today);
+  // 提早吃：只開放「下一杯」還沒到時間的藥；早 60 分鐘以上要先確認
+  const nextUpKey = [...todayDoses].sort((a, b) => toMin(a.time) - toMin(b.time)).find((x) => doseStatus(data, x, today, now) === 'upcoming')?.key;
+  const tryTake = (x) => {
+    const ahead = toMin(x.time) - nowMin(now);
+    if (doseStatus(data, x, today, now) === 'upcoming' && ahead > 60) setEarlyAsk({ dose: x, ahead });
+    else markTaken(x.key);
+  };
   const next = [...todayDoses].sort((a, b) => toMin(a.time) - toMin(b.time)).find((x) => ['due', 'upcoming'].includes(doseStatus(data, x, today, now)));
   const nextSt = next ? doseStatus(data, next, today, now) : '';
   const dateText = `${now.getMonth() + 1} 月 ${now.getDate()} 日　星期${WEEKDAY[now.getDay()]}`;
@@ -1533,6 +1578,23 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
     <div className="min-h-screen bg-gray-50 pb-32">
       <Toast msg={toast} low />
       {alarm && <AlarmOverlay alarm={alarm} data={data} onTaken={(k) => markTaken(k)} onSnooze={snooze} onAck={ackCall} muted={muted} onToggleMute={toggleMute} />}
+      {earlyAsk && (() => {
+        const x = earlyAsk.dose;
+        const strong = x.phase === 'pre' || x.slot === 'bedtime';
+        return (
+          <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+            <div className={`w-full max-w-md rounded-[2rem] p-6 shadow-2xl ${strong ? 'bg-red-50 border-4 border-red-500' : 'bg-white'}`}>
+              <div className={`text-3xl font-black ${strong ? 'text-red-700' : 'text-gray-900'}`}>現在還沒到吃藥時間</div>
+              <div className="text-2xl font-bold text-gray-800 mt-3">離{doseLabel(x)}吃藥時間（{x.time}）還有 {minText(earlyAsk.ahead)}，確定要現在吃嗎？</div>
+              {strong && <div className="text-xl font-bold text-red-700 mt-3">{x.slot === 'bedtime' ? '這是睡前的藥，吃了會想睡，請準備好再吃。' : '這是飯前的藥，要空腹吃，吃完再等一下才吃飯。'}</div>}
+              <div className="grid gap-3 mt-6">
+                <button onClick={() => setEarlyAsk(null)} className="w-full bg-blue-600 text-white text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all">先不要，等時間到</button>
+                <button onClick={() => { setEarlyAsk(null); markTaken(x.key); }} className={`w-full text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all ${strong ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>我確定現在吃</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {/* 聲音狀態：一直固定在畫面最上面，一眼就看得出現在有沒有靜音 */}
       <button onClick={toggleMute} aria-pressed={muted} aria-label={muted ? '目前靜音，點一下打開聲音' : '目前有聲音，點一下改成靜音'}
         className={`sticky top-0 z-40 w-full flex items-center justify-center gap-3 px-4 font-black active:scale-[0.99] transition-all ${muted ? 'bg-red-600 text-white py-4 text-2xl shadow-lg' : 'bg-white text-gray-700 py-2.5 text-xl border-b border-gray-200'}`}>
@@ -1586,6 +1648,9 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                 {nextSt === 'due' && (
                   <button onClick={() => markTaken(next.key)} className="mt-4 w-full bg-white text-orange-600 text-3xl font-black py-5 rounded-2xl active:scale-95 transition-all">我吃了</button>
                 )}
+                {nextSt === 'upcoming' && next.key === nextUpKey && (
+                  <button onClick={() => tryTake(next)} className="mt-4 w-full bg-white/20 text-white text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all">提早吃了</button>
+                )}
               </div>
             ) : (
               <div className="rounded-[2rem] p-6 bg-green-600 text-white flex items-center gap-4">
@@ -1603,16 +1668,15 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                 <section key={s.key} className={`rounded-[2rem] border-2 p-5 ${s.card}`}>
                   <div className="flex justify-between items-center gap-2">
                     <div className={`text-3xl font-black ${s.text}`}>{s.label} <span className="text-2xl">{multi || doses[0].phase ? `${MEAL_NAME[s.key] || ''} ${data.settings.slots[s.key]}` : data.settings.slots[s.key]}</span></div>
-                    {!multi && <StatusBadge status={st} big />}
+                    {!multi && <StatusBadge status={st === 'taken' ? doseBadge(data, doses[0], today, now) : st} big />}
                   </div>
                   {multi && <div className={`text-lg font-bold mt-1 ${s.text}`}>這一格有 {doses.length} 個小藥杯，照時間一杯一杯吃</div>}
                   <div className="mt-3 space-y-3">
                     {doses.map((x, i) => {
                       const dst = doseStatus(data, x, today, now);
                       const rec = doseRec(data.logs, today, x);
-                      // 提早按「我吃了」：只開放這一格裡還沒處理的第一杯，且 60 分鐘內要吃
-                      const firstOpen = doses.findIndex((y) => !['taken', 'missed', 'before'].includes(doseStatus(data, y, today, now)));
-                      const early = dst === 'upcoming' && i === firstOpen && toMin(x.time) - nowMin(now) <= 60;
+                      // 提早按「我吃了」：只開放今天下一杯還沒到時間的藥（不限提早多久，早 60 分鐘以上會先確認）
+                      const early = dst === 'upcoming' && x.key === nextUpKey;
                       const p = phaseOf(x.phase);
                       const body = (
                         <div className="space-y-2">
@@ -1626,10 +1690,13 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                               <div className="text-base text-blue-600 font-bold mt-2">點我看注意事項 ›</div>
                             </button>
                           ))}
-                          {dst === 'taken' && <div className="text-xl font-bold text-green-700">已在 {fmtTime(rec.at)} 吃過了</div>}
-                          {dst === 'missed' && <div className="text-xl font-bold text-red-700">這次的藥沒有吃到，已通知家人。要不要補吃，請先問家人或藥師。</div>}
+                          {dst === 'taken' && <div className={`text-xl font-bold ${rec?.timing === 'late' ? 'text-orange-700' : 'text-green-700'}`}>已在 {fmtTime(rec.at)} 吃過了{takenNote(rec)}</div>}
+                          {dst === 'missed' && <div className="text-xl font-bold text-red-700">這次的藥超過時間還沒按，已通知家人。如果已經吃了，請按下面的按鈕記下來。</div>}
+                          {dst === 'missed' && (
+                            <button onClick={() => markTaken(x.key)} className="w-full text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all bg-orange-500 text-white">我吃了（晚吃）</button>
+                          )}
                           {(dst === 'due' || early) && (
-                            <button onClick={() => markTaken(x.key)} className={`w-full text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all ${p ? p.solid : `${s.solid} text-white`}`}>我吃了{p ? `（${p.label}）` : ''}</button>
+                            <button onClick={() => (early ? tryTake(x) : markTaken(x.key))} className={`w-full text-2xl font-black py-4 rounded-2xl active:scale-95 transition-all ${p ? p.solid : `${s.solid} text-white`}`}>{early ? '提早吃了' : '我吃了'}{p ? `（${p.label}）` : ''}</button>
                           )}
                         </div>
                       );
@@ -1638,7 +1705,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                         <div key={x.key} className={`rounded-2xl border-2 p-3 ${p.card}`}>
                           <div className="flex justify-between items-center gap-2 mb-2">
                             <div className={`text-2xl font-black ${p.text}`}>{p.label} <span className="text-xl">{x.time}</span></div>
-                            {multi ? <StatusBadge status={dst} big /> : null}
+                            {multi ? <StatusBadge status={doseBadge(data, x, today, now)} big /> : null}
                           </div>
                           {multi && <div className={`text-lg font-bold mb-2 ${p.text}`}>{cupWhere(x)}（{p.color}）</div>}
                           {body}
@@ -2371,12 +2438,12 @@ const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds, on
                         <PhaseChip phase={x.phase} />
                         <span className="font-black text-gray-800">{x.time} 提醒</span>
                         {x.count > 1 && <span className="text-sm text-gray-500 font-bold">{cupWhere(x)}</span>}
-                        {doses.length > 1 && <StatusBadge status={dst} />}
-                        {rec?.status === 'taken' && <span className="text-sm text-gray-500">{fmtTime(rec.at)} 吃的</span>}
+                        {doses.length > 1 && <StatusBadge status={doseBadge(data, x)} />}
+                        {rec?.status === 'taken' && <span className="text-sm text-gray-500">{fmtTime(rec.at)} 吃的{takenNote(rec)}</span>}
                       </div>
                     )}
                     {!p && (
-                      <div className="flex items-center gap-2 text-sm font-bold text-gray-600">{x.time} 提醒{rec?.status === 'taken' && <span className="text-gray-500 font-normal">{fmtTime(rec.at)} 吃的</span>}</div>
+                      <div className="flex items-center gap-2 text-sm font-bold text-gray-600">{x.time} 提醒{rec?.status === 'taken' && <span className="text-gray-500 font-normal">{fmtTime(rec.at)} 吃的{takenNote(rec)}</span>}</div>
                     )}
                     {x.meds.map((m) => medCard(m, p ? p.card : s.card))}
                   </div>
@@ -2448,7 +2515,7 @@ const RefillPanel = ({ items, onRefillMed, onPillboxDone, compact = false }) => 
 };
 
 const EVENT_TEXT = {
-  taken: (e) => `${keyLabel(e.slot)}的藥已服用${e.source === 'arduino' ? '（實體按鈕）' : e.source === 'pillbox' ? '（藥盒感測）' : ''}`,
+  taken: (e) => `${keyLabel(e.slot)}的藥${e.timing === 'late' ? `已晚吃（晚了 ${minText(e.offMin)}）` : e.timing === 'early' ? `已提早吃（早了 ${minText(e.offMin)}）` : '已服用'}${e.source === 'arduino' ? '（實體按鈕）' : e.source === 'pillbox' ? '（藥盒感測）' : ''}`,
   late: (e) => `${keyLabel(e.slot)}的藥時間已到，尚未服用`,
   missed: (e) => `${keyLabel(e.slot)}的藥漏服`,
   call: (e) => `已送出提醒：「${e.message}」`,
@@ -2575,13 +2642,13 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
         const r = doseRec(data.logs, k, x);
         if (!r) return;
         seen.add(x.key);
-        rows.push([k, slotOf(x.slot).label, x.phase ? phaseOf(x.phase).label : '', x.time, r.status === 'taken' ? '已服用' : '漏服', r.status === 'taken' ? fmtTime(r.at) : '', r.source || '', x.meds.map((m) => m.name).join('/')]);
+        rows.push([k, slotOf(x.slot).label, x.phase ? phaseOf(x.phase).label : '', x.time, r.status === 'taken' ? `已服用${takenNote(r)}` : '漏服', r.status === 'taken' ? fmtTime(r.at) : '', r.source || '', x.meds.map((m) => m.name).join('/')]);
       });
       // 藥單改過之後對不上的舊紀錄也匯出
       Object.entries(data.logs[k] || {}).forEach(([key, r]) => {
         if (seen.has(key) || !r?.status || doses.some((x) => x.slot === key)) return;
         if (!slotOf(keySlot(key))) return;
-        rows.push([k, slotOf(keySlot(key)).label, keyPhase(key) ? phaseOf(keyPhase(key))?.label || '' : '', '', r.status === 'taken' ? '已服用' : '漏服', r.status === 'taken' ? fmtTime(r.at) : '', r.source || '', '']);
+        rows.push([k, slotOf(keySlot(key)).label, keyPhase(key) ? phaseOf(keyPhase(key))?.label || '' : '', '', r.status === 'taken' ? `已服用${takenNote(r)}` : '漏服', r.status === 'taken' ? fmtTime(r.at) : '', r.source || '', '']);
       });
     });
     const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
@@ -2681,8 +2748,8 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                             <div key={x.key} className="flex items-center gap-1.5 flex-wrap">
                               <PhaseChip phase={x.phase} />
                               <span className="text-xs text-gray-500 font-bold">{x.time}</span>
-                              <StatusBadge status={doseStatus(data, x)} />
-                              {r?.status === 'taken' && <span className="text-xs text-gray-500">{fmtTime(r.at)}</span>}
+                              <StatusBadge status={doseBadge(data, x)} />
+                              {r?.status === 'taken' && <span className="text-xs text-gray-500">{fmtTime(r.at)}{takenNote(r)}</span>}
                             </div>
                           );
                         })}
