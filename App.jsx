@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 
 /* =========================================================================
  * 智慧用藥提醒 App（高齡版＋家屬版）
- * - 高齡版：早中晚定時提醒（聲音＋視覺）、藥品注意事項、漏服偵測、仿單查詢
+ * - 高齡版：早中晚定時提醒（聲音＋視覺）、藥品注意事項、漏服偵測、找我的藥（不提供仿單查詢）
  * - 家屬版：用藥紀錄、手動提醒（App 通知＋聲音）、藥品管理、設定
  * - 硬體：透過 WebSocket 連到 Processing，再由 Processing 以序列埠連 Arduino
  * 原型階段：兩端資料以 localStorage + BroadcastChannel 同步（同一台電腦開兩個分頁）
@@ -1200,13 +1200,52 @@ const FDAQuerySystem = ({ big = false, preset }) => (
 );
 
 // ---------- 藥品注意事項（高齡版詳細頁） ----------
-const MedDetail = ({ med, data, onClose, onAsk }) => (
+// ---------- 找我的藥（長輩版）：只在自己的藥裡找，用藥名、用途、外觀或時段 ----------
+const FindMyMeds = ({ data, onOpen }) => {
+  const [q, setQ] = useState('');
+  const [slot, setSlot] = useState('');
+  const today = dateKey();
+  const meds = (data.meds || []).filter((m) => medActive(m, today));
+  const kw = q.trim().toLowerCase();
+  const hit = (m) => !kw || [m.name, m.look, m.notes, m.ingredient, m.dose, m.meal].some((v) => String(v || '').toLowerCase().includes(kw));
+  const list = meds.filter((m) => (!slot || (m.slots || []).includes(slot)) && hit(m));
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100 space-y-3">
+        <div className="text-3xl font-black text-gray-900">找我的藥</div>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="打藥名或顏色，例如：血壓、白色" aria-label="找我的藥"
+          className="w-full border-2 border-gray-200 rounded-2xl px-4 py-3 text-2xl font-bold focus:border-blue-500 outline-none" />
+        <div className="grid grid-cols-5 gap-2">
+          {[['', '全部'], ...SLOTS.map((s) => [s.key, s.label])].map(([k, l]) => (
+            <button key={k || 'all'} onClick={() => setSlot(k)} className={`py-3 rounded-xl text-lg font-black ${slot === k ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {!list.length && <div className="text-2xl font-bold text-gray-500 text-center py-8">{meds.length ? '找不到，換個字試試看' : '還沒有設定藥品'}</div>}
+      {list.map((m) => (
+        <button key={m.id} onClick={() => onOpen(m)} className="w-full text-left bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100 active:scale-[0.98] transition-all">
+          <div className="flex justify-between items-baseline gap-2">
+            <span className="text-2xl font-black text-gray-900">{m.name}</span>
+            <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
+          </div>
+          {m.look && <div className="text-xl font-bold text-gray-700 mt-1">外觀：{m.look}</div>}
+          <div className="text-lg font-bold text-gray-500 mt-1">{(m.slots || []).map((k) => slotOf(k).label).join('、')}{m.meal && m.meal !== '不限' ? `｜${m.meal}` : ''}</div>
+          <MedTags med={m} big />
+          <div className="text-base text-blue-600 font-bold mt-2">點我看注意事項 ›</div>
+        </button>
+      ))}
+    </div>
+  );
+};
+
+const MedDetail = ({ med, data, onClose, onAsk, elder = false }) => (
   <div className="fixed inset-0 z-50 bg-gray-900/70 flex items-end sm:items-center justify-center p-0 sm:p-6" onClick={onClose}>
     <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
       <div className="flex justify-between items-start">
         <div>
           <div className="text-3xl font-black text-gray-900">{med.name}</div>
           <div className="text-xl text-gray-600 font-bold mt-1">{med.dose}｜{(med.slots || []).map((s) => `${slotOf(s).label} ${data.settings.slots[s]}`).join('、')}</div>
+          {med.look && <div className="text-xl text-gray-800 font-bold mt-1">外觀：{med.look}</div>}
         </div>
         <button onClick={onClose} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon className="w-7 h-7" /></button>
       </div>
@@ -1221,7 +1260,7 @@ const MedDetail = ({ med, data, onClose, onAsk }) => (
       </div>
       <div className="grid grid-cols-2 gap-3 mt-6">
         <button onClick={() => speak(medSpeech(med))} className="bg-blue-600 text-white text-xl font-black py-4 rounded-2xl flex items-center justify-center gap-2"><VolumeIcon className="w-7 h-7" />念給我聽</button>
-        {med.insertUrl
+        {med.insertUrl && !elder
           ? <a href={med.insertUrl} target="_blank" rel="noopener noreferrer" className="bg-emerald-600 text-white text-xl font-black py-4 rounded-2xl text-center">看仿單</a>
           : <button onClick={onClose} className="bg-gray-100 text-gray-700 text-xl font-black py-4 rounded-2xl">關閉</button>}
       </div>
@@ -1244,7 +1283,6 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
   const [alarm, setAlarm] = useState(() => (OPEN_DOSE ? { kind: 'dose', slot: OPEN_DOSE, count: 1, fromNotice: true } : null));
   const [detail, setDetail] = useState(null);
   const [earlyAsk, setEarlyAsk] = useState(null);   // 提早 60 分鐘以上按「我吃了」→ 先確認
-  const [askPreset, setAskPreset] = useState(null);
   const [now, setNow] = useState(new Date());
   const [toast, setToast] = useState('');
   const alarmRef = useRef(null);
@@ -1610,7 +1648,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
           </>
         )}
       </button>
-      {detail && <MedDetail med={detail} data={data} onClose={() => setDetail(null)} onAsk={() => { setAskPreset({ drug: detail.name, t: Date.now() }); setDetail(null); setTab('search'); }} />}
+      {detail && <MedDetail med={detail} data={data} onClose={() => setDetail(null)} elder />}
 
       <header className="bg-white px-6 pt-8 pb-6 rounded-b-[2rem] shadow-sm">
         <div className="flex justify-between items-start max-w-xl mx-auto">
@@ -1718,13 +1756,13 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
             })}
           </>
         )}
-        {tab === 'search' && <FDAQuerySystem big preset={askPreset} />}
+        {tab === 'find' && <FindMyMeds data={data} onOpen={setDetail} />}
       </main>
 
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 p-3">
         <div className="max-w-xl mx-auto grid grid-cols-2 gap-3">
           <button onClick={() => setTab('today')} className={`py-4 rounded-2xl text-2xl font-black flex items-center justify-center gap-2 ${tab === 'today' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}><PillIcon className="w-8 h-8" />今天吃藥</button>
-          <button onClick={() => setTab('search')} className={`py-4 rounded-2xl text-2xl font-black flex items-center justify-center gap-2 ${tab === 'search' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}><SearchIcon className="w-8 h-8" />查藥品</button>
+          <button onClick={() => setTab('find')} className={`py-4 rounded-2xl text-2xl font-black flex items-center justify-center gap-2 ${tab === 'find' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}><SearchIcon className="w-8 h-8" />找我的藥</button>
         </div>
       </nav>
     </div>
@@ -2345,6 +2383,7 @@ const MedEditor = ({ med, onSave, onClose }) => {
           <label className="block"><span className="font-bold text-gray-700">開始日期（選填）</span><input type="date" className={input} value={m.startDate || ''} onChange={(e) => set('startDate', e.target.value)} /></label>
           <label className="block"><span className="font-bold text-gray-700">最後一天（選填）</span><input type="date" className={input} value={m.endDate || ''} onChange={(e) => set('endDate', e.target.value)} /></label>
         </div>
+        <label className="block"><span className="font-bold text-gray-700">外觀（選填）</span><input className={input} value={m.look || ''} onChange={(e) => set('look', e.target.value)} placeholder="例：白色圓形錠、刻字 AML 5" /></label>
         <label className="block"><span className="font-bold text-gray-700">不可併用（用頓號分隔）</span><input className={input} value={avoidText} onChange={(e) => setAvoidText(e.target.value)} placeholder="例：葡萄柚、酒、牛奶" /></label>
         <label className="block"><span className="font-bold text-gray-700">其他注意事項</span><textarea className={input} rows={2} value={m.notes} onChange={(e) => set('notes', e.target.value)} placeholder="例：起身動作放慢" /></label>
         <details className="bg-gray-50 rounded-xl p-3">
