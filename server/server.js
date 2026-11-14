@@ -150,7 +150,7 @@ function sanitizeWire(d) {
     settings,
     meds: (Array.isArray(d.meds) ? d.meds : []).map((m) => pickKeys(m, ['id', 'slots', 'meal', 'startDate', 'endDate'])).map((m) => (m.meal && !['飯前', '隨餐', '飯後', '睡前', '不限'].includes(m.meal) ? { ...m, meal: '' } : m)),
     logs: d.logs && typeof d.logs === 'object' ? d.logs : {},
-    events: (Array.isArray(d.events) ? d.events : []).slice(0, 200).map((e) => pickKeys(e, ['id', 'type', 'slot', 'at', 'source', 'key', 'enc', 'timing', 'offMin'])),
+    events: (Array.isArray(d.events) ? d.events : []).slice(0, 200).map((e) => pickKeys(e, ['id', 'type', 'slot', 'at', 'source', 'key', 'enc', 'timing', 'offMin', 'by', 'until'])).map((e) => ({ ...e, ...(e.by !== undefined ? { by: String(e.by).slice(0, 20) } : {}), ...(e.until !== undefined ? { until: /^\d{4}-\d{2}-\d{2}$/.test(e.until) ? e.until : '' } : {}) })),
     calls: (Array.isArray(d.calls) ? d.calls : []).slice(0, 200).map((c) => pickKeys(c, ['id', 'at', 'slot', 'ack', 'ackAt', 'took', 'enc'])),
     snooze: d.snooze,
     refillNotified: d.refillNotified && typeof d.refillNotified === 'object' ? d.refillNotified : {},
@@ -514,7 +514,19 @@ async function onClientChange(T, prev, next) {
     if (prevEvents.has(e.id)) continue;
     if (Date.now() - new Date(e.at || 0).getTime() > 15 * 60000) continue;   // 舊事件不再通知
     if (e.type === 'call_ack') await notify(T, 'family', { title: `${label(T)}已確認提醒`, body: '長輩已經看到您的提醒。', enc: e.enc, kind: 'info', tag: `ack-${e.id}` });
-    if (e.type === 'refill') await notify(T, 'family', { title: `${label(T)}需要補藥`, body: '有藥快吃完或該領藥了，請打開 App 查看。', enc: e.enc, kind: 'info', tag: `refill-${e.id}` });
+    if (e.type === 'refill') {
+      // LINE 一天最多一則（同時有好幾種藥快吃完，不要洗版）；不寫藥名
+      const day = dateKey();
+      const line = T.refillLineDay !== day ? `【需要補藥】${label(T)}\n有藥快吃完或該回診領藥了，請打開 App 看是哪一種藥，補好後按「開始補藥流程」。` : null;
+      if (line) T.refillLineDay = day;
+      await notify(T, 'family', { title: `${label(T)}需要補藥`, body: '有藥快吃完或該領藥了，請打開 App 查看。', enc: e.enc, kind: 'info', tag: `refill-${e.id}` }, line ? { line } : {});
+    }
+    // 補藥流程完成：告訴其他家人「今天誰補好藥了、可以吃到幾號」（不寫藥名）
+    if (e.type === 'refill_done' && e.until !== undefined) {
+      const who = e.by || '家人';
+      const until = e.until ? `，可以吃到 ${Number(e.until.slice(5, 7))}/${Number(e.until.slice(8, 10))}` : '';
+      await notify(T, 'family', { title: `${label(T)}補好藥了`, body: `${who}補好藥了${until}`, kind: 'info', tag: `refilled-${e.id}` }, { line: `【補好藥了】${label(T)}\n今天${who}補好藥了${until}。` });
+    }
   }
 }
 
