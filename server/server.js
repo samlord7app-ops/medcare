@@ -768,6 +768,40 @@ async function parsePrescriptionAI(imageB64, mime) {
   return { medications: meds, lines };
 }
 
+// ---------- 專業人員協助設定：一次性暫存（只存在記憶體，內容是手機加密過的，伺服器解不開） ----------
+// 個案開代碼 → 10 分鐘內要被掃；被掃到後延長到 60 分鐘讓專業人員設定；傳回的設定被個案取走就刪除
+const ASSIST_SCAN_MS = 10 * 60000;
+const ASSIST_WORK_MS = 60 * 60000;
+const assists = new Map();
+function assistSweep() { const now = Date.now(); for (const [k, a] of assists) if (a.expires < now) assists.delete(k); }
+async function handleAssistPublic(req, res, sid, sub) {
+  assistSweep();
+  const a = assists.get(sid);
+  if (!a) return send(res, 404, { error: '這個 QR 碼已經失效，請個案重新產生' });
+  if (sub === '/status') {
+    if (!a.scanned) { a.scanned = true; a.expires = Date.now() + ASSIST_WORK_MS; }
+    return send(res, 200, { ok: true, expiresAt: a.expires, sent: !!a.payload });
+  }
+  if (req.method !== 'POST') return send(res, 405, { error: '方法不對' });
+  if (sub === '/payload') {
+    if (a.payload) return send(res, 409, { error: '這次的設定已經傳過了' });
+    const body = await readJsonBody(req);
+    if (!isStr(body.iv, 100) || !isStr(body.ct, 400000)) return send(res, 400, { error: '資料格式不對' });
+    a.payload = { iv: body.iv, ct: body.ct, at: Date.now() };
+    a.expires = Date.now() + ASSIST_SCAN_MS;   // 個案 10 分鐘內要取走
+    return send(res, 200, { ok: true });
+  }
+  if (sub === '/parse') {
+    if (!cfg.geminiKey) return send(res, 503, { error: '伺服器未設定 GEMINI_API_KEY' });
+    if (++a.parses > 20) return send(res, 429, { error: '這次協助照太多張了' });
+    const body = await readJsonBody(req);
+    if (!body.image) return send(res, 400, { error: '沒有照片' });
+    try { return send(res, 200, await parsePrescriptionAI(body.image, body.mime || 'image/jpeg')); }
+    catch (e) { console.warn('處方箋辨識失敗（協助）', e.message); return send(res, 502, { error: e.message }); }
+  }
+  return send(res, 404, { error: '找不到' });
+}
+
 // ---------- 系統狀態：LINE 本月用量（向 LINE 查詢，快取 10 分鐘） ----------
 let quotaCache = { at: 0, data: null };
 async function lineQuota() {
@@ -1071,6 +1105,9 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, res, p);
+    // 專業人員協助設定：專業人員的手機沒有存取碼，靠一次性的協助代碼（sid）
+    const am = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})(\/[a-z]+)?$/);
+    if (am && (am[2] === '/status' || am[2] === '/payload' || am[2] === '/parse')) return await handleAssistPublic(req, res, am[1], am[2]);
 
     const T = byKey.get(String(req.headers['x-medcare-key'] || url.searchParams.get('key') || ''));
     if (!T) return send(res, 401, { error: '存取碼錯誤，請用家人給的完整連結開啟' });
@@ -1129,6 +1166,26 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const c = ackCall(T, body.callId || null, false);
       return send(res, 200, { ok: !!c });
+    }
+    // 個案端：開一個協助代碼、等專業人員傳回設定（取走就刪）
+    if (p === '/api/assist/open' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const sid = String(body.sid || '');
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(sid)) return send(res, 400, { error: '代碼格式不對' });
+      assistSweep();
+      if ([...assists.values()].filter((a) => a.tenant === T.meta.id).length >= 5) return send(res, 429, { error: '同時進行的協助太多了，請稍後再試' });
+      assists.set(sid, { tenant: T.meta.id, created: Date.now(), expires: Date.now() + ASSIST_SCAN_MS, payload: null, parses: 0, scanned: false });
+      return send(res, 200, { ok: true, expiresAt: Date.now() + ASSIST_SCAN_MS });
+    }
+    const ag = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})$/);
+    if (ag && (req.method === 'GET' || req.method === 'DELETE')) {
+      assistSweep();
+      const a = assists.get(ag[1]);
+      if (!a || a.tenant !== T.meta.id) return send(res, 404, { error: '協助代碼已失效' });
+      if (req.method === 'DELETE') { assists.delete(ag[1]); return send(res, 200, { ok: true }); }
+      if (!a.payload) return send(res, 200, { waiting: true, scanned: a.scanned, expiresAt: a.expires });
+      assists.delete(ag[1]);
+      return send(res, 200, { payload: a.payload });
     }
     if (p === '/api/prescription/parse' && req.method === 'POST') {
       if (!cfg.geminiKey) return send(res, 503, { error: '伺服器未設定 GEMINI_API_KEY' });

@@ -505,7 +505,7 @@ const PLAIN_SETTINGS = ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin',
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
 const toWire = async (d, e2e) => {
   const events = await Promise.all((d.events || []).map(async (e) => {
-    const base = pick(e, ['id', 'type', 'slot', 'at', 'source', 'key']);
+    const base = pick(e, ['id', 'type', 'slot', 'at', 'source', 'key', 'timing', 'offMin']);
     return e.message ? { ...base, enc: await seal(e.message) } : base;
   }));
   const calls = await Promise.all((d.calls || []).map(async (c) => ({
@@ -2088,7 +2088,7 @@ const toRxDraft = (it) => {
 const addDays = (day, n) => { const d = new Date(`${day}T00:00:00`); d.setDate(d.getDate() + n); return dateKey(d); };
 const normName = (s) => String(s || '').toLowerCase().replace(/[（(].*?[）)]/g, '').replace(/[\s\-.]/g, '');
 
-const RxImport = ({ serverMode, existingMeds = [], onImport, onClose }) => {
+const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl = '' }) => {
   const [stage, setStage] = useState('pick');   // pick → working → review
   const [useAI, setUseAI] = useState(false);   // 預設不用 AI：照片不離開手機
   const [photo, setPhoto] = useState(null);
@@ -2120,7 +2120,8 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose }) => {
     if (useAI && serverMode) {
       setProgress({ text: 'AI 正在讀處方箋…', pct: 0 });
       try {
-        const r = await api('/api/prescription/parse', { method: 'POST', body: JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' }) });
+        const body = JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' });
+        const r = parseUrl ? await fetch(parseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }) : await api('/api/prescription/parse', { method: 'POST', body });
         const j = await r.json();
         if (r.ok && Array.isArray(j.medications)) { items = j.medications.map(fromAI); mode = 'AI 辨識'; text = (j.lines || []).join('\n') || j.rawText || ''; }
         else note = j.error ? `AI 辨識無法使用（${j.error}），改用本機辨識` : 'AI 辨識無法使用，改用本機辨識';
@@ -2554,6 +2555,7 @@ const RefillPanel = ({ items, onRefillMed, onPillboxDone, compact = false }) => 
 };
 
 const EVENT_TEXT = {
+  assist_applied: (e) => e.message || '已套用專業人員的設定',
   taken: (e) => `${keyLabel(e.slot)}的藥${e.timing === 'late' ? `已晚吃（晚了 ${minText(e.offMin)}）` : e.timing === 'early' ? `已提早吃（早了 ${minText(e.offMin)}）` : '已服用'}${e.source === 'arduino' ? '（實體按鈕）' : e.source === 'pillbox' ? '（藥盒感測）' : ''}`,
   late: (e) => `${keyLabel(e.slot)}的藥時間已到，尚未服用`,
   missed: (e) => `${keyLabel(e.slot)}的藥漏服`,
@@ -2562,7 +2564,460 @@ const EVENT_TEXT = {
   refill: (e) => `需要補藥：${e.message}`,
   refill_done: (e) => `已補藥：${e.message}`,
 };
-const EVENT_STYLE = { taken: 'bg-green-500', late: 'bg-orange-400', missed: 'bg-red-500', call: 'bg-blue-500', call_ack: 'bg-emerald-500', refill: 'bg-yellow-400', refill_done: 'bg-green-500' };
+const EVENT_STYLE = { assist_applied: 'bg-slate-500', taken: 'bg-green-500', late: 'bg-orange-400', missed: 'bg-red-500', call: 'bg-blue-500', call_ack: 'bg-emerald-500', refill: 'bg-yellow-400', refill_done: 'bg-green-500' };
+
+// ---------- 用藥表：照時間排，每個時段列出藥名、顆數、外觀、注意事項（家屬版） ----------
+const MedTable = ({ data }) => {
+  const day = dateKey();
+  const rows = SLOTS.map((s) => ({ s, doses: dosesForSlot(data, s.key, day) })).filter((r) => r.doses.length);
+  if (!rows.length) return <div className="bg-white rounded-2xl p-5 text-gray-500 font-bold">還沒有設定藥品。到「藥品設定」新增，或拍處方箋匯入。</div>;
+  return (
+    <div className="space-y-3">
+      {rows.map(({ s, doses }) => (
+        <div key={s.key} className={`rounded-2xl border-2 p-4 ${s.card}`}>
+          <div className={`text-xl font-black ${s.text}`}>{s.label}<span className="text-base font-bold ml-2">{MEAL_NAME[s.key] ? `${MEAL_NAME[s.key]} ` : ''}{data.settings.slots[s.key]}</span></div>
+          <div className="space-y-3 mt-2">
+            {doses.map((x) => (
+              <div key={x.key} className="space-y-2">
+                {x.phase && <div className="flex items-center gap-2"><PhaseChip phase={x.phase} /><span className="font-black text-gray-800">{x.time}</span>{x.count > 1 && <span className="text-sm text-gray-500 font-bold">{cupWhere(x)}</span>}</div>}
+                {x.meds.map((m) => (
+                  <div key={m.id} className="bg-white rounded-xl p-3">
+                    <div className="flex justify-between items-baseline gap-2">
+                      <span className="text-lg font-black text-gray-900">{m.name}</span>
+                      <span className="font-bold text-gray-600 shrink-0">{m.dose}</span>
+                    </div>
+                    <div className="text-sm text-gray-700 font-bold mt-0.5">外觀：{m.look || <span className="text-gray-400 font-normal">未填（到「藥品設定」補上）</span>}</div>
+                    <MedTags med={m} />
+                    {m.notes && <div className="text-sm text-amber-900 bg-amber-50 rounded-lg px-2 py-1 mt-1.5">{m.notes}</div>}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+      <p className="text-xs text-gray-500">注意事項請依藥袋、醫師或藥師指示填寫。</p>
+    </div>
+  );
+};
+
+// ---------- QR 碼產生（byte 模式、錯誤更正 M；依 Nayuki qrcodegen 演算法簡化） ----------
+const QR_ECC_M = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+const QR_BLK_M = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+const qrRawModules = (v) => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; };
+const qrDataCw = (v) => Math.floor(qrRawModules(v) / 8) - QR_ECC_M[v] * QR_BLK_M[v];
+const qrMul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; } return z & 0xff; };
+const qrDivisor = (deg) => { const r = new Array(deg - 1).fill(0).concat([1]); let root = 1; for (let i = 0; i < deg; i++) { for (let j = 0; j < r.length; j++) { r[j] = qrMul(r[j], root); if (j + 1 < r.length) r[j] ^= r[j + 1]; } root = qrMul(root, 2); } return r; };
+const qrRemainder = (data, div) => { const r = div.map(() => 0); for (const b of data) { const f = b ^ r.shift(); r.push(0); div.forEach((c, i) => { r[i] ^= qrMul(c, f); }); } return r; };
+function qrEncode(text) {
+  const bytes = Array.from(new TextEncoder().encode(text));
+  let v = 1;
+  for (; v <= 40; v++) if (4 + (v <= 9 ? 8 : 16) + bytes.length * 8 <= qrDataCw(v) * 8) break;
+  if (v > 40) throw new Error('QR 內容太長');
+  const bits = [];
+  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  put(4, 4); put(bytes.length, v <= 9 ? 8 : 16); bytes.forEach((b) => put(b, 8));
+  const cap = qrDataCw(v) * 8;
+  put(0, Math.min(4, cap - bits.length)); put(0, (8 - (bits.length % 8)) % 8);
+  for (let p = 0xec; bits.length < cap; p ^= 0xec ^ 0x11) put(p, 8);
+  const data = []; for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+  // 錯誤更正碼＋交錯
+  const nb = QR_BLK_M[v], el = QR_ECC_M[v], raw = Math.floor(qrRawModules(v) / 8), nShort = nb - (raw % nb), shortLen = Math.floor(raw / nb);
+  const div = qrDivisor(el); const blocks = [];
+  for (let i = 0, k = 0; i < nb; i++) { const dat = data.slice(k, k + shortLen - el + (i < nShort ? 0 : 1)); k += dat.length; const ecc = qrRemainder(dat, div); if (i < nShort) dat.push(0); blocks.push(dat.concat(ecc)); }
+  const all = []; for (let i = 0; i < blocks[0].length; i++) blocks.forEach((b, j) => { if (i !== shortLen - el || j >= nShort) all.push(b[i]); });
+  // 畫格子
+  const n = v * 4 + 17;
+  const m = Array.from({ length: n }, () => new Array(n).fill(false));
+  const fn = Array.from({ length: n }, () => new Array(n).fill(false));
+  const set = (x, y, d) => { m[y][x] = d; fn[y][x] = true; };
+  for (let i = 0; i < n; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  const finder = (x, y) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const d = Math.max(Math.abs(dx), Math.abs(dy)), xx = x + dx, yy = y + dy; if (xx >= 0 && xx < n && yy >= 0 && yy < n) set(xx, yy, d !== 2 && d !== 4); } };
+  finder(3, 3); finder(n - 4, 3); finder(3, n - 4);
+  if (v > 1) {
+    const na = Math.floor(v / 7) + 2, step = v === 32 ? 26 : Math.ceil((v * 4 + 4) / (na * 2 - 2)) * 2, pos = [6];
+    for (let p = n - 7; pos.length < na; p -= step) pos.splice(1, 0, p);
+    pos.forEach((a, i) => pos.forEach((b, j) => { if ((i === 0 && j === 0) || (i === 0 && j === na - 1) || (i === na - 1 && j === 0)) return; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(a + dx, b + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }));
+  }
+  const format = (mask) => {
+    const d = (0 << 3) | mask; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412, bit = (i) => ((b >>> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(n - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) set(8, n - 15 + i, bit(i));
+    set(8, n - 8, true);
+  };
+  format(0);
+  if (v >= 7) { let r = v; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1f25); const b = (v << 12) | r; for (let i = 0; i < 18; i++) { const d = ((b >>> i) & 1) === 1, a = n - 11 + (i % 3), c = Math.floor(i / 3); set(a, c, d); set(c, a, d); } }
+  let i = 0;
+  for (let right = n - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < n; vert++) for (let j = 0; j < 2; j++) {
+      const x = right - j, up = ((right + 1) & 2) === 0, y = up ? n - 1 - vert : vert;
+      if (!fn[y][x] && i < all.length * 8) { m[y][x] = ((all[i >>> 3] >>> (7 - (i & 7))) & 1) === 1; i++; }
+    }
+  }
+  const MASKS = [(x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x) => x % 3 === 0, (x, y) => (x + y) % 3 === 0, (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0, (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0];
+  // 選一個深淺最平均、又少連續同色的遮罩
+  let best = null;
+  for (let k = 0; k < 8; k++) {
+    const t = m.map((row, y) => row.map((d, x) => (!fn[y][x] && MASKS[k](x, y) ? !d : d)));
+    let dark = 0, run = 0;
+    for (let y = 0; y < n; y++) { let c = 0, prev = null; for (let x = 0; x < n; x++) { if (t[y][x]) dark++; c = t[y][x] === prev ? c + 1 : 1; prev = t[y][x]; if (c === 5) run += 3; else if (c > 5) run++; } }
+    for (let x = 0; x < n; x++) { let c = 0, prev = null; for (let y = 0; y < n; y++) { c = t[y][x] === prev ? c + 1 : 1; prev = t[y][x]; if (c === 5) run += 3; else if (c > 5) run++; } }
+    const score = run + Math.abs(dark * 20 / (n * n) - 10) * 10;
+    if (!best || score < best.score) best = { score, k, t };
+  }
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) m[y][x] = best.t[y][x];
+  // 寫回正確的格式資訊
+  const keep = fn.map((r) => r.slice());
+  format(best.k);
+  return { size: n, modules: m, fn: keep };
+}
+// 產生 SVG 的 path（外加 4 格白邊）
+const qrPath = (q) => { let d = ''; q.modules.forEach((row, y) => row.forEach((on, x) => { if (on) d += `M${x + 4} ${y + 4}h1v1h-1z`; })); return d; };
+
+const QrSvg = ({ text, className = 'w-64 h-64' }) => {
+  const q = useMemo(() => { try { return qrEncode(text); } catch (e) { return null; } }, [text]);
+  if (!q) return null;
+  const s = q.size + 8;
+  return <svg viewBox={`0 0 ${s} ${s}`} className={className} shapeRendering="crispEdges" role="img" aria-label="QR 碼"><rect width={s} height={s} fill="#fff" /><path d={qrPath(q)} fill="#000" /></svg>;
+};
+
+// ---------- 專業人員協助設定：一次性代碼＋金鑰（金鑰只在 QR 碼的 # 後面，伺服器拿不到） ----------
+const b64url = (u8) => bufToB64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = (s) => b64ToBuf(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+const assistKey = (raw) => crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+const newAssist = () => ({ sid: b64url(crypto.getRandomValues(new Uint8Array(16))), key: b64url(crypto.getRandomValues(new Uint8Array(32))) });
+const assistLink = (a) => `${window.location.origin}${window.location.pathname}#pro=${a.sid}.${a.key}`;
+const parseAssistHash = () => { const m = (window.location.hash || '').match(/^#pro(?:=([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{40,50}))?$/); return m ? { sid: m[1] || '', key: m[2] || '' } : null; };
+// 只傳設定需要的欄位
+const ASSIST_MED_FIELDS = ['name', 'dose', 'slots', 'meal', 'withWater', 'avoid', 'notes', 'look', 'licenseNo', 'insertUrl', 'ingredient', 'startDate', 'endDate'];
+const assistMed = (m) => Object.fromEntries(ASSIST_MED_FIELDS.filter((k) => m[k] !== undefined).map((k) => [k, m[k]]));
+const medKey = (m) => String(m.name || '').replace(/\s+/g, '').toLowerCase();
+// 新舊藥品比較：新增、改了、停用
+const diffMeds = (oldMeds, newMeds) => {
+  const om = new Map((oldMeds || []).map((m) => [medKey(m), m]));
+  const nm = new Map((newMeds || []).map((m) => [medKey(m), m]));
+  const same = (a, b) => JSON.stringify(assistMed(a)) === JSON.stringify(assistMed(b));
+  return {
+    added: newMeds.filter((m) => !om.has(medKey(m))),
+    changed: newMeds.filter((m) => om.has(medKey(m)) && !same(om.get(medKey(m)), m)),
+    stopped: (oldMeds || []).filter((m) => !nm.has(medKey(m))),
+  };
+};
+
+// 個案端：出示 QR 碼 → 等專業人員傳回 → 看差異 → 套用
+const AssistRequest = ({ data, update, serverMode, onClose, onDone }) => {
+  const [a] = useState(newAssist);
+  const [st, setSt] = useState({ phase: serverMode ? 'opening' : 'local', expiresAt: 0, error: '' });
+  const [incoming, setIncoming] = useState(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!serverMode) return undefined;
+    let stop = false; let timer = null;
+    const poll = async () => {
+      try {
+        const r = await api(`/api/assist/${a.sid}`); const j = await r.json();
+        if (stop) return;
+        if (!r.ok) { setSt((s) => ({ ...s, phase: 'expired', error: j.error || '' })); return; }
+        if (j.payload) {
+          const key = await assistKey(unb64url(a.key));
+          const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBuf(j.payload.iv) }, key, b64ToBuf(j.payload.ct));
+          setIncoming(JSON.parse(td.decode(pt))); setSt((s) => ({ ...s, phase: 'review' })); return;
+        }
+        setSt((s) => ({ ...s, phase: j.scanned ? 'working' : 'show', expiresAt: j.expiresAt }));
+      } catch (e) { if (!stop) setSt((s) => ({ ...s, error: '連不上伺服器，會自動再試' })); }
+      timer = setTimeout(poll, 3000);
+    };
+    (async () => {
+      try {
+        const r = await api('/api/assist/open', { method: 'POST', body: JSON.stringify({ sid: a.sid }) });
+        const j = await r.json();
+        if (!r.ok) { setSt({ phase: 'error', error: j.error || '無法開始' }); return; }
+        setSt({ phase: 'show', expiresAt: j.expiresAt, error: '' });
+        timer = setTimeout(poll, 3000);
+      } catch (e) { setSt({ phase: 'error', error: '連不上伺服器' }); }
+    })();
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => { stop = true; clearTimeout(timer); clearInterval(t); };
+  }, []); // eslint-disable-line
+  const cancel = () => { if (serverMode && st.phase !== 'review') api(`/api/assist/${a.sid}`, { method: 'DELETE' }).catch(() => {}); onClose(); };
+  const apply = () => {
+    const meds = (incoming.meds || []).map((m) => ({ ...emptyMed(), ...assistMed(m), id: uid() }));
+    const old = data.meds.find ? data.meds : [];
+    update((d) => ({
+      ...d,
+      meds: meds.map((m) => { const prev = d.meds.find((x) => medKey(x) === medKey(m)); return prev && hasStock(prev) ? { ...m, stock: prev.stock, nextPickup: prev.nextPickup } : m; }),
+      medsBackup: { at: new Date().toISOString(), meds: old },
+      events: addEvent(d.events, { type: 'assist_applied', message: `專業人員${incoming.by ? `（${incoming.by}）` : ''}協助設定：${meds.length} 種藥` }),
+    }));
+    onDone?.(meds.length);
+  };
+  const left = Math.max(0, Math.round(((st.expiresAt || 0) - now) / 1000));
+  const diff = incoming ? diffMeds(data.meds, incoming.meds || []) : null;
+  return (
+    <div className="fixed inset-0 z-50 bg-gray-900/60 flex items-end sm:items-center justify-center" onClick={cancel}>
+      <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[92vh] overflow-y-auto space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex justify-between items-center"><h2 className="text-xl font-black text-gray-900">請專業人員協助設定</h2><button onClick={cancel} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon className="w-6 h-6" /></button></div>
+        {st.phase === 'local' && <p className="text-gray-700">這個功能要連到伺服器才能用。請用家人給的完整連結（雲端同步）開啟 App。</p>}
+        {(st.phase === 'opening') && <p className="text-gray-600">準備中…</p>}
+        {st.phase === 'error' && <p className="text-red-700 font-bold">{st.error}</p>}
+        {st.phase === 'expired' && <p className="text-red-700 font-bold">這個 QR 碼已經失效，請關掉再按一次。</p>}
+        {(st.phase === 'show' || st.phase === 'working') && (
+          <>
+            <p className="text-gray-700">請專業人員用<b>手機相機</b>掃這個 QR 碼，在他的手機上幫忙設定。設定好會自動傳回來，這個畫面不要關。</p>
+            <div className="flex justify-center"><QrSvg text={assistLink(a)} /></div>
+            {st.phase === 'show'
+              ? <p className="text-center font-bold text-gray-700">等待掃描…　剩 <span className="mono">{Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</span> 失效</p>
+              : <p className="text-center font-black text-blue-700">專業人員已經開始設定了，請稍等…</p>}
+            {st.error && <p className="text-center text-sm text-amber-700">{st.error}</p>}
+            <p className="text-xs text-gray-500">設定內容在專業人員手機上先加密，伺服器只暫存看不懂的密文，取走後立刻刪除。</p>
+          </>
+        )}
+        {st.phase === 'review' && diff && (
+          <>
+            <div className="rounded-2xl bg-green-50 border-2 border-green-300 p-4"><div className="text-lg font-black text-green-800">專業人員設定好了{incoming.by ? `（${incoming.by}）` : ''}</div><div className="text-sm text-green-800">共 {(incoming.meds || []).length} 種藥。請看一下有哪些改變，再按「套用」。</div></div>
+            {[['新增', diff.added, 'text-green-700'], ['改了', diff.changed, 'text-blue-700'], ['停用', diff.stopped, 'text-red-700']].map(([l, list, c]) => list.length > 0 && (
+              <div key={l}><div className={`font-black ${c}`}>{l}（{list.length}）</div><div className="text-gray-800">{list.map((m) => `${m.name} ${m.dose || ''}`).join('、')}</div></div>
+            ))}
+            {!diff.added.length && !diff.changed.length && !diff.stopped.length && <p className="text-gray-700">跟現在的藥品設定一樣，沒有改變。</p>}
+            <div className="grid grid-cols-2 gap-3">
+              <button onClick={onClose} className="bg-gray-100 text-gray-700 font-black py-3 rounded-2xl">先不要</button>
+              <button onClick={apply} className="bg-blue-600 text-white font-black py-3 rounded-2xl">套用</button>
+            </div>
+            <p className="text-xs text-gray-500">套用前的藥品設定會留一份，之後可以在「藥品設定」復原。</p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ---------- 專業協助設定版（專業人員的手機；不需要個案的存取碼） ----------
+const PRO_VAULT = 'medcare-pro-vault';
+const PRO_RECORDS = 'medcare-pro-records';
+const proGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+const proSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+const ProSheet = ({ rec, onClose }) => {
+  const d = { meds: rec.meds.map((m, i) => ({ ...emptyMed(), ...m, id: `p${i}` })), settings: defaultData().settings };
+  return (
+    <div className="fixed inset-0 z-[60] bg-white overflow-y-auto p-6">
+      <div className="max-w-3xl mx-auto space-y-3">
+        <div className="flex justify-between items-start no-print">
+          <button onClick={onClose} className="bg-gray-100 text-gray-700 font-black px-4 py-2 rounded-xl">返回</button>
+          <button onClick={() => { try { window.print(); } catch (e) {} }} className="bg-blue-600 text-white font-black px-4 py-2 rounded-xl">列印／存成 PDF</button>
+        </div>
+        <h1 className="text-2xl font-black text-gray-900">用藥設定單</h1>
+        <div className="text-sm text-gray-700">個案：{rec.label || '（未填）'}　設定時間：{new Date(rec.at).toLocaleString('zh-TW')}　設定人員：{rec.by || '（未填）'}</div>
+        <MedTable data={d} />
+        <div className="text-sm text-gray-700">吃藥時間依個案 App 的用餐時間設定。有問題請洽設定人員。</div>
+      </div>
+    </div>
+  );
+};
+
+const ProApp = ({ assist }) => {
+  const [vault, setVault] = useState(() => proGet(PRO_VAULT));
+  const [key, setKey] = useState(null);
+  const [pass, setPass] = useState('');
+  const [err, setErr] = useState('');
+  const [records, setRecords] = useState([]);
+  const [session, setSession] = useState({ state: assist?.sid ? 'checking' : 'none', error: '' });
+  const [work, setWork] = useState(null);   // { label, by, consent, meds:[{...,_id,_ok}] }
+  const [editing, setEditing] = useState(null);
+  const [rxOpen, setRxOpen] = useState(false);
+  const [sheet, setSheet] = useState(null);
+  const [sent, setSent] = useState(false);
+  const [autoClear, setAutoClear] = useState(() => proGet('medcare-pro-autoclear') === true);
+  const saveRecords = async (list, k = key) => { setRecords(list); proSet(PRO_RECORDS, await sealWith(k, list)); };
+  const unlock = async () => {
+    setErr('');
+    try {
+      if (!vault) {
+        if (pass.length < 4) { setErr('密碼至少 4 個字'); return; }
+        const salt = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
+        const k = await deriveKey(pass, salt);
+        const v = { salt, check: await sealWith(k, E2E_CHECK) };
+        proSet(PRO_VAULT, v); setVault(v); setKey(k); await saveRecords([], k);
+        return;
+      }
+      const k = await deriveKey(pass, vault.salt);
+      if ((await openWith(k, vault.check)) !== E2E_CHECK) throw new Error('x');
+      let list = (await openWith(k, proGet(PRO_RECORDS) || (await sealWith(k, [])))) || [];
+      if (proGet('medcare-pro-autoclear') === true) list = list.filter((r) => Date.now() - new Date(r.at).getTime() < 30 * 86400000);
+      setKey(k); setRecords(list);
+    } catch (e) { setErr('密碼不對'); }
+  };
+  useEffect(() => {
+    if (!assist?.sid) return;
+    fetch(`/api/assist/${assist.sid}/status`).then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+      .then(({ ok, j }) => setSession(ok ? { state: 'ready', error: '' } : { state: 'bad', error: j.error || '' }))
+      .catch(() => setSession({ state: 'bad', error: '連不上伺服器' }));
+  }, []); // eslint-disable-line
+  const startWork = (fromRec) => { setSent(false); setWork({ label: fromRec?.label || '', by: fromRec?.by || (() => { try { return localStorage.getItem('medcare-pro-by') || ''; } catch (e) { return ''; } })(), consent: false, meds: (fromRec?.meds || []).map((m) => ({ ...emptyMed(), ...m, _id: uid(), _ok: false })) }); };
+  const allOk = work && work.meds.length > 0 && work.meds.every((m) => m._ok);
+  const send = async () => {
+    if (!allOk || session.state !== 'ready') return;
+    const meds = work.meds.map(assistMed);
+    const payload = { v: 1, by: work.by.trim(), at: new Date().toISOString(), meds };
+    try {
+      const k = await assistKey(unb64url(assist.key));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, te.encode(JSON.stringify(payload)));
+      const r = await fetch(`/api/assist/${assist.sid}/payload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ iv: bufToB64(iv), ct: bufToB64(ct) }) });
+      const j = await r.json();
+      if (!r.ok) { setErr(j.error || '傳不出去'); return; }
+      try { localStorage.setItem('medcare-pro-by', work.by.trim()); } catch (e) {}
+      if (work.consent) await saveRecords([{ id: uid(), label: work.label.trim(), by: work.by.trim(), at: payload.at, meds }, ...records]);
+      setSent(true); setErr('');
+    } catch (e) { setErr('傳不出去，請再試一次'); }
+  };
+  const exportRec = (rec) => {
+    try {
+      const blob = new Blob([JSON.stringify({ type: 'medcare-assist', ...rec }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `用藥設定_${rec.label || '個案'}_${rec.at.slice(0, 10)}.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) {}
+  };
+  const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
+  if (!key) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-5">
+        <div className={`${card} w-full max-w-md space-y-3`}>
+          <div className="text-sm font-bold text-slate-500">專業協助設定版</div>
+          <h1 className="text-2xl font-black text-gray-900">{vault ? '輸入專業版密碼' : '第一次使用：設定專業版密碼'}</h1>
+          <p className="text-sm text-gray-600">{vault ? '設定紀錄只存在這支手機，用這組密碼加密。' : '設定紀錄只存在這支手機，會用這組密碼加密。忘記密碼就打不開紀錄。'}</p>
+          <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && unlock()} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 focus:border-blue-500 outline-none" aria-label="專業版密碼" placeholder="至少 4 個字" />
+          {err && <div className="text-red-600 font-bold text-sm">{err}</div>}
+          <button onClick={unlock} className="w-full bg-blue-600 text-white font-black py-3 rounded-2xl">{vault ? '開啟' : '設定並開始'}</button>
+        </div>
+      </div>
+    );
+  }
+  if (sheet) return <ProSheet rec={sheet} onClose={() => setSheet(null)} />;
+  return (
+    <div className="min-h-screen bg-slate-100 pb-16">
+      {editing && <MedEditor med={editing} onSave={(m) => { setWork((w) => ({ ...w, meds: w.meds.some((x) => x._id === editing._id) ? w.meds.map((x) => (x._id === editing._id ? { ...m, _id: editing._id, _ok: false } : x)) : [...w.meds, { ...m, _id: uid(), _ok: false }] })); setEditing(null); }} onClose={() => setEditing(null)} />}
+      {rxOpen && <RxImport serverMode parseUrl={`/api/assist/${assist.sid}/parse`} existingMeds={work.meds} onClose={() => setRxOpen(false)} onImport={(meds) => { setWork((w) => ({ ...w, meds: [...w.meds, ...meds.map((m) => ({ ...m, _id: uid(), _ok: false }))] })); setRxOpen(false); }} />}
+      <header className="bg-slate-900 text-white px-5 pt-6 pb-5"><div className="max-w-3xl mx-auto"><div className="text-sm text-slate-400 font-bold">專業協助設定版</div><div className="text-2xl font-black">協助個案設定用藥</div></div></header>
+      <main className="max-w-3xl mx-auto px-4 mt-4 space-y-4">
+        {!assist?.sid && <div className={`${card} space-y-2`}><div className="text-lg font-black text-gray-900">掃個案的 QR 碼開始協助</div><p className="text-sm text-gray-600">請個案在 App 按「請專業人員協助設定」，用你的手機相機掃畫面上的 QR 碼，就會打開這一頁。</p></div>}
+        {assist?.sid && session.state === 'checking' && <div className={card}>確認 QR 碼中…</div>}
+        {assist?.sid && session.state === 'bad' && <div className={`${card} text-red-700 font-bold`}>{session.error || '這個 QR 碼已經失效'}，請個案重新產生。</div>}
+        {assist?.sid && session.state === 'ready' && !work && (
+          <div className={`${card} space-y-3`}>
+            <div className="text-lg font-black text-gray-900">已連上個案</div>
+            <button onClick={() => startWork(null)} className="w-full bg-blue-600 text-white font-black py-3 rounded-2xl">開始設定</button>
+            {records.length > 0 && <p className="text-sm text-gray-600">也可以在下面「設定紀錄」按「帶入」，從之前的設定改。</p>}
+          </div>
+        )}
+        {work && !sent && (
+          <>
+            <div className={`${card} space-y-3`}>
+              <div className="text-lg font-black text-gray-900">① 基本資料</div>
+              <label className="block"><span className="font-bold text-gray-700 text-sm">個案稱呼（自己好認就好，例如「王○○」）</span><input value={work.label} onChange={(e) => setWork({ ...work, label: e.target.value })} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" /></label>
+              <label className="block"><span className="font-bold text-gray-700 text-sm">設定人員（會顯示在個案 App 和用藥設定單）</span><input value={work.by} onChange={(e) => setWork({ ...work, by: e.target.value })} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="例：○○藥局 王藥師" /></label>
+              <label className="flex items-center gap-2 text-sm font-bold text-gray-700"><input type="checkbox" checked={work.consent} onChange={(e) => setWork({ ...work, consent: e.target.checked })} />個案或家屬同意我留存這次的設定內容</label>
+            </div>
+            <div className={`${card} space-y-3`}>
+              <div className="text-lg font-black text-gray-900">② 藥品（每一項都要按「正確」）</div>
+              <div className="grid grid-cols-2 gap-3">
+                <button onClick={() => setRxOpen(true)} className="bg-blue-600 text-white font-black py-3 rounded-2xl flex items-center justify-center gap-2"><CameraIcon />拍處方箋</button>
+                <button onClick={() => setEditing({ ...emptyMed(), _id: uid() })} className="bg-blue-50 text-blue-700 font-black py-3 rounded-2xl flex items-center justify-center gap-2"><PlusIcon />手動新增</button>
+              </div>
+              {!work.meds.length && <p className="text-sm text-gray-500">還沒有藥品。</p>}
+              {work.meds.map((m) => (
+                <div key={m._id} className={`rounded-xl border-2 p-3 ${m._ok ? 'border-green-300 bg-green-50' : 'border-gray-200'}`}>
+                  <div className="flex justify-between items-baseline gap-2"><span className="font-black text-gray-900">{m.name || '（沒有藥名）'}</span><span className="font-bold text-gray-600">{m.dose}</span></div>
+                  <div className="text-sm text-gray-700">{(m.slots || []).map((k) => slotOf(k).label).join('、')}{m.meal ? `｜${m.meal}` : ''}{m.look ? `｜外觀：${m.look}` : '｜外觀未填'}</div>
+                  <div className="grid grid-cols-3 gap-2 mt-2">
+                    <button onClick={() => setEditing(m)} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">改</button>
+                    <button onClick={() => setWork({ ...work, meds: work.meds.filter((x) => x._id !== m._id) })} className="bg-gray-100 text-red-600 font-bold py-2 rounded-xl text-sm">刪除</button>
+                    <button onClick={() => setWork({ ...work, meds: work.meds.map((x) => (x._id === m._id ? { ...x, _ok: !x._ok } : x)) })} className={`font-black py-2 rounded-xl text-sm ${m._ok ? 'bg-green-600 text-white' : 'bg-white border-2 border-green-600 text-green-700'}`}>{m._ok ? '✓ 正確' : '正確'}</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className={`${card} space-y-3`}>
+              <div className="text-lg font-black text-gray-900">③ 確認並傳回</div>
+              <div className="text-sm text-gray-700">共 {work.meds.length} 種藥，已確認 {work.meds.filter((m) => m._ok).length} 種。</div>
+              {err && <div className="text-red-600 font-bold text-sm">{err}</div>}
+              <button onClick={send} disabled={!allOk || session.state !== 'ready'} className={`w-full font-black py-3 rounded-2xl ${allOk && session.state === 'ready' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-400'}`}>傳回個案 App</button>
+              {!allOk && <p className="text-xs text-gray-500">每一項藥品都按「正確」之後才能傳回。</p>}
+            </div>
+          </>
+        )}
+        {work && sent && (
+          <div className={`${card} space-y-3`}>
+            <div className="text-xl font-black text-green-700">已經傳回個案 App</div>
+            <p className="text-gray-700">請個案在 App 上看一下改變，按「套用」就完成了。{work.consent ? '這次的設定已存到下面的「設定紀錄」。' : '這次沒有勾選同意留存，所以沒有存紀錄。'}</p>
+          </div>
+        )}
+        <div className={`${card} space-y-3`}>
+          <div className="flex items-center justify-between"><div className="text-lg font-black text-gray-900">設定紀錄（{records.length}）</div>
+            <label className="flex items-center gap-2 text-sm font-bold text-gray-700"><input type="checkbox" checked={autoClear} onChange={(e) => { setAutoClear(e.target.checked); proSet('medcare-pro-autoclear', e.target.checked); }} />30 天後自動清除</label></div>
+          {!records.length && <p className="text-sm text-gray-500">還沒有紀錄。只有勾選「同意留存」的設定才會存在這裡。</p>}
+          {records.map((r) => (
+            <div key={r.id} className="rounded-xl border-2 border-gray-200 p-3">
+              <div className="flex justify-between gap-2"><span className="font-black text-gray-900">{r.label || '（未填稱呼）'}</span><span className="text-sm text-gray-500">{new Date(r.at).toLocaleString('zh-TW')}</span></div>
+              <div className="text-sm text-gray-600">{r.meds.length} 種藥：{r.meds.map((m) => m.name).join('、')}</div>
+              <div className="grid grid-cols-4 gap-2 mt-2">
+                <button onClick={() => setSheet(r)} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">列印</button>
+                <button onClick={() => exportRec(r)} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">匯出</button>
+                <button onClick={() => { if (session.state === 'ready') startWork(r); }} disabled={session.state !== 'ready'} className={`font-bold py-2 rounded-xl text-sm ${session.state === 'ready' ? 'bg-blue-50 text-blue-700' : 'bg-gray-50 text-gray-300'}`}>帶入</button>
+                <button onClick={() => saveRecords(records.filter((x) => x.id !== r.id))} className="bg-gray-100 text-red-600 font-bold py-2 rounded-xl text-sm">刪除</button>
+              </div>
+            </div>
+          ))}
+          {records.length > 0 && <button onClick={() => saveRecords([])} className="w-full bg-red-50 text-red-700 font-black py-2.5 rounded-2xl">全部清除（無法復原）</button>}
+          <p className="text-xs text-gray-500">紀錄只存在這支手機，用專業版密碼加密；不會收到個案之後的吃藥紀錄或通知。「帶入」要先掃個案的新 QR 碼。</p>
+        </div>
+      </main>
+    </div>
+  );
+};
+
+// ---------- 第一次打開：選擇怎麼使用 ----------
+const WelcomeChooser = ({ onPick }) => {
+  const [proInfo, setProInfo] = useState(false);
+  const opt = 'w-full text-left bg-white rounded-2xl p-5 shadow-sm border-2 border-gray-200 active:scale-[0.98] transition-all';
+  return (
+    <div className="min-h-screen bg-slate-100 flex flex-col items-center p-5">
+      <div className="w-full max-w-md space-y-3 py-6">
+        <div className="flex items-center gap-3"><PillIcon className="w-12 h-12 text-blue-600" /><div className="text-3xl font-black text-gray-900">用藥小幫手</div></div>
+        <div className="text-lg font-bold text-gray-600">請選擇怎麼使用</div>
+        <button onClick={() => onPick('elder')} className="w-full bg-blue-600 text-white rounded-2xl p-5 text-left shadow-sm active:scale-[0.98] transition-all">
+          <div className="text-2xl font-black">長輩用：直接開始</div>
+          <div className="text-base opacity-90 mt-1">這支手機給長輩看提醒、按「我吃了」</div>
+        </button>
+        <button onClick={() => onPick('self')} className={opt}>
+          <div className="text-xl font-black text-gray-900">我自己設定</div>
+          <div className="text-sm text-gray-600 mt-1">自己管藥，或只有一位家人照顧：照藥袋新增藥品、設定提醒（完整畫面）</div>
+        </button>
+        <button onClick={() => onPick('family')} className={opt}>
+          <div className="text-xl font-black text-gray-900">我是家屬，加入照顧</div>
+          <div className="text-sm text-gray-600 mt-1">看長輩今天吃了沒、用藥表、補藥、收通知（簡單畫面）</div>
+        </button>
+        <button onClick={() => onPick('assist')} className={opt}>
+          <div className="text-xl font-black text-gray-900">請專業人員協助設定</div>
+          <div className="text-sm text-gray-600 mt-1">出示 QR 碼，藥師、護理師在他的手機上幫忙設定，再傳回來</div>
+        </button>
+        <button onClick={() => setProInfo(true)} className="w-full text-left text-sm font-bold text-gray-500 underline px-1">我是藥師、護理師，要幫別人設定</button>
+        {proInfo && (
+          <div className="bg-white border-2 border-gray-200 rounded-2xl p-4 text-gray-800 space-y-2">
+            <div className="text-sm">請個案在他的 App 按「請專業人員協助設定」，用你的手機相機掃畫面上的 QR 碼，就會打開專業協助設定版。</div>
+            <button onClick={() => { try { window.location.hash = '#pro'; window.location.reload(); } catch (e) {} }} className="w-full bg-slate-900 text-white font-black py-2.5 rounded-xl">先打開專業協助設定版（看設定紀錄）</button>
+          </div>
+        )}
+        <p className="text-xs text-gray-500 pt-2">之後可以在家屬版的「設定 → 畫面」切換簡單或完整畫面。</p>
+      </div>
+    </div>
+  );
+};
 
 const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const [tab, setTab] = useState('home');
@@ -2571,7 +3026,14 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const [refilling, setRefilling] = useState(null);
   const [slotView, setSlotView] = useState(null);   // 總覽點某個時段，看這一餐的藥
   const [askPreset, setAskPreset] = useState(null);   // 從藥品點「查詢」→ 查詢頁自動帶入藥名
-  const askMed = (m) => { setAskPreset({ drug: m.name, t: Date.now() }); setSlotView(null); setTab('search'); window.scrollTo(0, 0); };
+  // 畫面：簡單（家屬版）／完整（自己設定版）；只改看到的畫面，能做的事一樣
+  const [view, setViewState] = useState(() => (lsGet('medcare-view') === 'simple' ? 'simple' : 'full'));
+  const setView = (v) => { setViewState(v); lsSet('medcare-view', v); setMedsView(v === 'simple' ? 'table' : 'list'); if (v === 'simple' && tab === 'records') setTab('home'); };
+  const [medsView, setMedsView] = useState(() => (lsGet('medcare-view') === 'simple' ? 'table' : 'list'));   // 藥品頁：用藥表／藥品設定
+  const askMed = (m) => { setAskPreset({ drug: m.name, t: Date.now() }); setSlotView(null); setFamDetail(null); setSearchView('fda'); setTab('search'); window.scrollTo(0, 0); };
+  const [searchView, setSearchView] = useState('find');
+  const [assistOpen, setAssistOpen] = useState(() => { if (lsGet('open-assist') === '1') { lsSet('open-assist', ''); return true; } return false; });   // 查詢頁：找我的藥／查仿單、問用藥問題
+  const [famDetail, setFamDetail] = useState(null);
   const [callText, setCallText] = useState(CALL_PRESETS[0]);
   const [callSlot, setCallSlot] = useState('');
   const [toast, setToast] = useState('');
@@ -2723,14 +3185,15 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
   const lastCall = (data.calls || [])[0];
 
-  const TABS = [
-    ['home', '總覽', HomeIcon], ['records', '紀錄', ChartIcon], ['meds', '藥品', PillIcon], ['search', '查詢', SearchIcon], ['settings', '設定', SettingsIcon],
-  ];
+  const TABS = view === 'simple'
+    ? [['home', '今天', HomeIcon], ['meds', '藥品', PillIcon], ['search', '查詢', SearchIcon], ['settings', '設定', SettingsIcon]]
+    : [['home', '總覽', HomeIcon], ['records', '紀錄', ChartIcon], ['meds', '藥品', PillIcon], ['search', '查詢', SearchIcon], ['settings', '設定', SettingsIcon]];
 
   return (
     <div className="min-h-screen bg-slate-100 pb-28">
       <Toast msg={toast} />
       {editing && <MedEditor med={editing} onSave={saveMed} onClose={() => setEditing(null)} />}
+      {assistOpen && <AssistRequest data={data} update={update} serverMode={serverMode} onClose={() => setAssistOpen(false)} onDone={(n) => { setAssistOpen(false); setTab('meds'); setMedsView('table'); showToast(`已套用專業人員的設定：${n} 種藥`); }} />}
       {slotView && <SlotMedsDialog slotKey={slotView} data={data} onClose={() => setSlotView(null)} onEdit={(m) => { setSlotView(null); setEditing(m); }} onRefill={(m) => { setSlotView(null); setRefilling(m); }} onGoMeds={() => { setSlotView(null); setTab('meds'); }} onAsk={askMed} />}
       {refilling && <RefillDialog med={refilling} onClose={() => setRefilling(null)} onSave={(patch, before, after) => saveRefill(refilling, patch, before, after)} />}
       {rxOpen && (
@@ -2749,7 +3212,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
       <header className="bg-slate-900 text-white px-5 pt-6 pb-5">
         <div className="max-w-3xl mx-auto flex justify-between items-center">
           <div>
-            <div className="text-sm text-slate-400 font-bold">家屬後台</div>
+            <div className="text-sm text-slate-400 font-bold">{view === 'simple' ? '家屬版・簡單畫面' : '家屬後台・完整畫面'}</div>
             <div className="text-2xl font-black">{data.settings.elderName}的用藥</div>
             <div className="flex items-center gap-3 text-sm mt-1 text-slate-300">
               <span className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${online ? 'bg-green-400' : 'bg-slate-500'}`} />長輩端{online ? '在線' : '離線'}</span>
@@ -2926,11 +3389,31 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
         )}
 
         {tab === 'meds' && (
+          <div className="grid grid-cols-2 gap-1 bg-white rounded-2xl p-1 border border-gray-200">
+            {[['table', '用藥表'], ['list', '藥品設定']].map(([k, l]) => (
+              <button key={k} onClick={() => setMedsView(k)} className={`py-2.5 rounded-xl font-black ${medsView === k ? 'bg-slate-900 text-white' : 'text-gray-600'}`}>{l}</button>
+            ))}
+          </div>
+        )}
+        {tab === 'meds' && medsView === 'table' && (
+          <>
+            <MedTable data={data} />
+            <button onClick={() => { try { window.print(); } catch (e) {} }} className="w-full bg-white border-2 border-gray-200 text-gray-700 font-black py-3 rounded-2xl">列印用藥表</button>
+          </>
+        )}
+        {tab === 'meds' && medsView === 'list' && (
           <>
             <div className="grid grid-cols-2 gap-3">
               <button onClick={() => setRxOpen(true)} className="bg-blue-600 text-white font-black text-lg py-3.5 rounded-2xl flex items-center justify-center gap-2"><CameraIcon />拍處方箋匯入</button>
               <button onClick={() => setEditing(emptyMed())} className="bg-blue-50 text-blue-700 font-black text-lg py-3.5 rounded-2xl flex items-center justify-center gap-2"><PlusIcon />手動新增</button>
             </div>
+            <button onClick={() => setAssistOpen(true)} className="w-full bg-white border-2 border-slate-300 text-slate-800 font-black py-3 rounded-2xl">請專業人員協助設定（出示 QR 碼）</button>
+            {data.medsBackup && (
+              <div className={`${card} flex items-center justify-between gap-3`}>
+                <div className="text-sm text-gray-700">{mdText(dateKey(new Date(data.medsBackup.at)))} 套用專業人員設定前的藥品（{(data.medsBackup.meds || []).length} 種）還留著</div>
+                <button onClick={() => { update((d) => ({ ...d, meds: d.medsBackup.meds || [], medsBackup: null, events: addEvent(d.events, { type: 'assist_applied', message: '已復原成套用前的藥品設定' }) })); showToast('已復原'); }} className="shrink-0 px-3 py-1.5 rounded-lg bg-gray-100 text-gray-700 font-black text-sm">復原</button>
+              </div>
+            )}
             <RefillPanel items={refillItems} onRefillMed={(id) => setRefilling(data.meds.find((m) => m.id === id))} onPillboxDone={pillboxDone} />
             {pb.enabled && (
               <div className={`${card} flex items-center justify-between gap-3`}>
@@ -3006,10 +3489,37 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
           </>
         )}
 
-        {tab === 'search' && <FDAQuerySystem preset={askPreset} />}
+        {tab === 'search' && (
+          <div className="grid grid-cols-2 gap-1 bg-white rounded-2xl p-1 border border-gray-200">
+            {[['find', '找我的藥'], ['fda', '查仿單、問用藥問題']].map(([k, l]) => (
+              <button key={k} onClick={() => setSearchView(k)} className={`py-2.5 rounded-xl font-black ${searchView === k ? 'bg-slate-900 text-white' : 'text-gray-600'}`}>{l}</button>
+            ))}
+          </div>
+        )}
+        {tab === 'search' && searchView === 'find' && <FindMyMeds data={data} onOpen={setFamDetail} />}
+        {tab === 'search' && searchView === 'fda' && <FDAQuerySystem preset={askPreset} />}
+        {famDetail && <MedDetail med={famDetail} data={data} onClose={() => setFamDetail(null)} onAsk={() => askMed(famDetail)} />}
 
         {tab === 'settings' && (
           <>
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />畫面</h2>
+              <div className="grid grid-cols-2 gap-2">
+                {[['simple', '簡單畫面', '今天、藥品、查詢、設定'], ['full', '完整畫面', '多了 7 天紀錄、匯出等']].map(([k, l, d]) => (
+                  <button key={k} onClick={() => setView(k)} className={`rounded-xl p-3 text-left border-2 ${view === k ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                    <div className="font-black text-gray-900">{l}{view === k ? '（使用中）' : ''}</div>
+                    <div className="text-xs text-gray-600 mt-0.5">{d}</div>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-gray-500">只改看到的畫面，能做的事都一樣：都能補藥、調整藥品設定。</p>
+            </div>
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />專業人員協助</h2>
+              <button onClick={() => setAssistOpen(true)} className="w-full bg-slate-900 text-white font-black py-3 rounded-2xl">請專業人員協助設定（出示 QR 碼）</button>
+              <button onClick={() => { try { window.open(`${window.location.pathname}#pro`, '_blank'); } catch (e) {} }} className="w-full bg-gray-100 text-gray-700 font-bold py-2.5 rounded-2xl text-sm">我也是專業人員：打開專業協助設定版</button>
+              <p className="text-xs text-gray-500">專業人員只透過一次性的 QR 碼幫忙設定，不會加入照顧、也看不到之後的紀錄。</p>
+            </div>
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><PillIcon className="w-5 h-5" />補藥提醒</h2>
               <label className="block"><span className="font-bold text-gray-700 text-sm">藥剩下幾天份就提醒</span>
@@ -3146,9 +3656,9 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
       </main>
 
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 px-2 py-2">
-        <div className="max-w-3xl mx-auto grid grid-cols-5 gap-1">
+        <div className={`max-w-3xl mx-auto grid ${TABS.length === 4 ? 'grid-cols-4' : 'grid-cols-5'} gap-1`}>
           {TABS.map(([k, l, Icon]) => (
-            <button key={k} onClick={() => { if (k === 'search') setAskPreset(null); setTab(k); }} className={`py-2 rounded-xl flex flex-col items-center text-xs font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
+            <button key={k} onClick={() => { if (k === 'search') { setAskPreset(null); setSearchView('find'); } setTab(k); }} className={`py-2 rounded-xl flex flex-col items-center text-xs font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
               <Icon className="w-6 h-6" />{l}
             </button>
           ))}
@@ -3286,6 +3796,19 @@ export default function App() {
     } catch (e) {}
   }, [serverMode, mode]);
   const [showAuth, setShowAuth] = useState(initial === 'family');
+  // 網址 #pro=代碼.金鑰：專業人員掃了個案的 QR 碼 → 專業協助設定版（不需要個案的存取碼）
+  const [proHash] = useState(() => { try { return parseAssistHash(); } catch (e) { return null; } });
+  // 第一次打開（沒有指定角色、這支手機也沒用過）：先選怎麼使用
+  const [welcome, setWelcome] = useState(() => {
+    try { return !window.location.hash && !lsGet('medcare-role') && !lsGet('sound-tip-ok') && !lsGet('elder-mute') && !lsGet('medcare-view'); } catch (e) { return false; }
+  });
+  const pickStart = (k) => {
+    setWelcome(false);
+    if (k === 'elder') { go('elder'); return; }
+    lsSet('medcare-view', k === 'family' ? 'simple' : 'full');
+    if (k === 'assist') lsSet('open-assist', '1');
+    go('family'); setShowAuth(true);
+  };
 
   const go = (m) => {
     setMode(m);
@@ -3293,8 +3816,11 @@ export default function App() {
     try { window.history.replaceState(null, '', m === 'family' ? '#family' : '#elder'); } catch (e) {}
   };
 
+  if (proHash) return <ProApp assist={proHash} />;
   if (syncMode === 'needkey') return <KeyGate />;
   if (syncMode === 'needpass' || syncMode === 'setpass') return <PassGate mode={syncMode} unlock={unlock} />;
+  if (proHash) return <ProApp assist={proHash} />;
+  if (welcome) return <WelcomeChooser onPick={pickStart} />;
   if (mode === 'family' && authed) {
     return <FamilyApp data={data} update={update} serverMode={serverMode} onExit={() => { setAuthed(false); go('elder'); }} />;
   }
