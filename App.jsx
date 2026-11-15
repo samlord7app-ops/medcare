@@ -2138,7 +2138,7 @@ const parseRxLabeled = (lines) => {
     days: detectDays(lines.filter((l) => /天數|日數|天份|日份|給藥/.test(l)).join(' ')),
     notes: notes || (ind ? `用途：${ind}` : ''), look: look.slice(0, 80), ingredient: [ing, strength].filter(Boolean).join(' ').slice(0, 80),
     indication: ind, nhiCode: nhi,
-    nameEv: [zh, en, ing].filter(Boolean).join(' '), useEv: useText.trim(),
+    nameEv: [zh, en, ing].filter(Boolean).join(' '), useEv: useText.trim(), single: true,
   }];
 };
 // 欄位標題和內容被拆開、順序也亂掉的單一藥品藥袋（Google 辨識常見）：不看標題，直接看每一行「長得像什麼」
@@ -2146,22 +2146,35 @@ const RX_ZH_FORM = /[一-鿿]{2,20}(膜衣錠|糖衣錠|腸溶錠|口溶錠|持�
 const parseRxContent = (lines) => {
   const body = lines.filter((l) => !/姓名|病歷|調劑日期|領藥號|醫院|診所|藥局|電話|地址/.test(l));
   const val = (l) => { const m = l.match(/^([^:：]{1,12})[:：]\s*(.*)$/); return (m && /[一-鿿]/.test(m[1]) ? m[2] : l).trim(); };
-  const zhs = body.filter((l) => RX_ZH_FORM.test(val(l)) && !/用法|適應|治療|注意|公司|製藥|藥廠|外觀|[形色]/.test(val(l)));
+  // 警語、用法說明裡也會出現「膠囊」「錠」（例如「勿撥開膠囊」），不能當成藥名
+  // 劑型字後面不能再接中文（「預防血液凝集」的「液」不是劑型）
+  const zhs = body.filter((l) => new RegExp(`${RX_ZH_FORM.source}(?![一-鿿])`).test(val(l)) && !/預防|用法|適應|治療|注意|公司|製藥|藥廠|外觀|[形色]|勿|請|避免|吞服|撥開|不可|不要|飲酒|[★※●•]/.test(val(l)));
   const ens = body.filter((l) => /[A-Za-z]{3,}.*\d+(\.\d+)?\s*(mg|mcg|μg|ug|g|ml|iu|%)/i.test(val(l)) && !/[一-鿿]{3,}/.test(val(l)));
   if (zhs.length > 1 || ens.length > 1 || (!zhs.length && !ens.length)) return null;
   const usage = body.find((l) => /每[天日]|一[天日]|睡前|飯[前後]|餐[前後]|口服|需要時|\b(QD|BID|TID|QID|HS|PRN)\b/i.test(l) && !RX_ZH_FORM.test(val(l))) || '';
   if (!usage) return null;
-  const zh = zhs[0] ? val(zhs[0]).replace(/[“”"「」『』][^“”"「」『』]{1,8}[“”"「」『』]\s*/g, '').replace(/的(?=腸溶|膜衣|糖衣)/, '') : '';
+  const zh = zhs[0] ? val(zhs[0]).replace(/[“”"「」『』][^“”"「」『』]{1,8}[“”"「」『』]\s*/g, '').replace(/^[“”"「」『』]+/, '').replace(/的(?=腸溶|膜衣|糖衣)/, '').replace(/[(（][^)）]*$/, '').replace(/\s+\d{3,}$/, '').trim() : '';
   const en = ens[0] ? val(ens[0]) : '';
   const ingLine = body.find((l) => /^[A-Z][A-Z\s\-]{3,40}$/.test(val(l)) && !/\b(TAB|CAP|MG)\b/.test(val(l)));
   const ing = ingLine ? val(ingLine) : '';
   const useText = val(usage).replace(/(\d)\.\s*(?=[顆粒錠包片])/g, '$1 ').replace(/\(包\)\s*\/\s*CC/gi, '');
   const look = (body.find((l) => RX_COLOR.test(l) && /形|錠|膠囊|刻|標/.test(l) && !/用法/.test(l)) || '').replace(/^外\s*[觀覲餐]?\s*[:：]?\s*/, '');
   const daysLine = body.find((l) => /\d{1,3}\s*[日天]/.test(l) && !/日期/.test(l)) || '';
+  // 「適應症：」「警語：」標題單獨一行時，內容在下面一兩行
+  const after = (re) => {
+    const i = body.findIndex((l) => re.test(l));
+    if (i < 0) return '';
+    const same = val(body[i]); if (same && same !== body[i].trim()) return same;
+    const out = [];
+    for (let j = i + 1; j < Math.min(body.length, i + 3); j++) { if (/^[^:：]{1,10}[:：]\s*$/.test(body[j]) || /日期/.test(body[j])) break; out.push(body[j]); }
+    return out.join('；');
+  };
+  const ind = after(/^適應症?/);
+  const warn = after(/^(警語|注意事項)/);
   return [{
     name: zh || en, dose: detectDose(useText) || '', freq: detectFreq(useText), meal: detectMeal(useText), days: detectDays(daysLine),
-    notes: '', look: look.slice(0, 80), ingredient: ing ? ing.charAt(0) + ing.slice(1).toLowerCase() : '',
-    nameEv: [en, zh].filter(Boolean).join(' '), useEv: useText,
+    notes: [warn, ind ? `用途：${ind}` : ''].filter(Boolean).join('；').slice(0, 200), look: look.slice(0, 80), ingredient: ing ? ing.charAt(0) + ing.slice(1).toLowerCase() : '',
+    indication: ind, nameEv: [en, zh].filter(Boolean).join(' '), useEv: useText, single: true,
   }];
 };
 // 表格被拆開的藥袋（先列出所有藥名，再列出所有用法）：照順序把藥名和用法配對
@@ -2397,7 +2410,7 @@ const strongPick = (c) => c[0] && c[0].score >= DRUG_STRONG && (!c[1] || c[0].sc
 const fdaPatch = (c) => ({ name: c.zh || c.en, look: c.look || '', imgUrl: c.img || '', licenseNo: c.lic || '', fdaEn: c.en || '', fdaOk: true });
 
 // 本機辨識結果 × 食藥署資料：每一行（和下一行合起來）都找最像的藥，對回每一筆草稿；草稿沒抓到、但資料很確定的藥，另外新增
-const fdaMatchDrafts = (db, drafts, rawText) => {
+const fdaMatchDrafts = (db, drafts, rawText, opt = {}) => {
   if (!db) return drafts;
   const lines = normalizeRxLines(rawText).filter((l) => !RX_SKIP.test(l) || RX_DRUG.test(l));
   const found = [];
@@ -2446,7 +2459,7 @@ const fdaMatchDrafts = (db, drafts, rawText) => {
   const have = new Set(out.filter((d) => d.licenseNo).map((d) => d.licenseNo));
   found.forEach((f, k) => {
     const best = f.cands[0];
-    if (used.has(k) || best.score < 0.72 || have.has(best.lic)) return;
+    if (opt.noExtra || used.has(k) || best.score < 0.72 || have.has(best.lic)) return;   // 一袋一種藥的藥袋，不從警語、學名那幾行另外生出新藥
     have.add(best.lic);
     const ctx = lines.slice(f.i, f.i + 4).join(' ');
     const d = toRxDraft({ name: best.zh || best.en, dose: detectDose(ctx), freq: detectFreq(ctx), meal: detectMeal(ctx), days: detectDays(ctx), notes: '', nameEv: lines[f.i], useEv: ctx });
@@ -2617,7 +2630,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
         setProgress({ text: '比對食藥署藥品資料…（第一次要下載）', pct: 1 });
         const db = await dbP;
         drafts = items.map(toRxDraft);
-        if (db) { drafts = fdaMatchDrafts(db, drafts, text); mode = `${mode}＋食藥署藥品資料`; }
+        if (db) { drafts = fdaMatchDrafts(db, drafts, text, { noExtra: items.length === 1 && items[0].single }); mode = `${mode}＋食藥署藥品資料`; }
         else if (serverMode) note = '食藥署藥品資料下載不到，只用本機辨識';
       }
     }
