@@ -999,13 +999,15 @@ const suggestMedInfo = (m) => {
   };
 };
 // 長輩看得到的用途和注意事項（家屬確認過才顯示）
-const MedInfo = ({ med, big = false, elder = false }) => {
+// 用途：放在藥名下面（原本外觀的位置）
+const UseLine = ({ med, elder = false, className }) => ((!elder || med.infoOk) && med.indication ? <div className={className}>用途：{med.indication}</div> : null);
+const MedInfo = ({ med, big = false, elder = false, noUse = false }) => {
   if (elder && !med.infoOk) return null;
   const c = med.cautions || [];
-  if (!med.indication && !c.length) return null;
+  if ((noUse || !med.indication) && !c.length && !(!elder && !med.infoOk && med.indication)) return null;
   return (
     <div className={`mt-1.5 space-y-1 ${big ? 'text-lg' : 'text-sm'}`}>
-      {med.indication && <div className="font-bold text-teal-800 leading-snug">用途：{med.indication}</div>}
+      {!noUse && med.indication && <div className="font-bold text-teal-800 leading-snug">用途：{med.indication}</div>}
       {c.map((x) => <div key={x} className="text-amber-900 bg-amber-50 rounded-lg px-2 py-0.5 leading-snug">⚠ {x}</div>)}
       {!elder && !med.infoOk && <div className="text-xs font-bold text-gray-500">（還沒確認，長輩畫面不會顯示；到「編輯」確認）</div>}
     </div>
@@ -1224,10 +1226,10 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
                   <MedThumb med={m} size="w-28 h-28" placeholder={false} />
                   <div className="min-w-0 flex-1">
                     <div className="text-3xl font-black leading-tight">{m.name} <span className="text-2xl font-bold text-gray-600 whitespace-nowrap">{m.dose}</span></div>
-                    {lookShort(m.look) && <div className="text-lg font-bold text-gray-800 leading-snug mt-1">外觀：{lookShort(m.look)}</div>}
+                    <UseLine med={m} elder className="text-lg font-bold text-teal-800 leading-snug mt-1" />
                   </div>
                 </div>
-                <MedTags med={m} big elder /><MedInfo med={m} big elder />
+                <MedTags med={m} big elder />{lookShort(m.look) && <div className="text-lg font-bold text-gray-800 leading-snug">外觀：{lookShort(m.look)}</div>}<MedInfo med={m} big elder noUse />
                 {m.notes && <div className="mt-2 text-lg text-gray-700">{m.notes}</div>}
               </div>
             ))}
@@ -1333,19 +1335,68 @@ const FDAQuerySystem = ({ big = false, preset }) => {
 
 // ---------- 藥品注意事項（高齡版詳細頁） ----------
 // ---------- 找我的藥（長輩版）：只在自己的藥裡找，用藥名、用途、外觀或時段 ----------
+// 模糊找藥：全形半形、大小寫、空白都不管；打錯一兩個字、只打部分字、字的順序不同也找得到
+const fzNorm = (v) => String(v || '').normalize('NFKC').toLowerCase().replace(/[\s\-_.,，、。:：;；()（）「」『』"“”'/／]+/g, '');
+const FZ_ALIAS = [['血壓', '高血壓 降血壓 控制血壓'], ['血糖', '糖尿病 降血糖 控制血糖'], ['血脂', '膽固醇 降血脂'], ['胃', '胃酸 胃食道逆流 胃潰瘍'], ['便秘', '軟便 排便'], ['睡', '失眠 安眠 睡前'], ['白', '白色'], ['紅', '紅色 粉紅'], ['黃', '黃色 橘'], ['早', '早上'], ['晚', '晚上'], ['中', '中午'], ['睡覺', '睡前']];
+const fzEdit1 = (a, b) => {   // 最多差一個字（多一字、少一字或換一字）
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; let j = 0; let diff = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++diff > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return diff + (a.length - i) + (b.length - j) <= 1;
+};
+const fzScore = (text, word) => {
+  if (!word) return 1;
+  if (text.includes(word)) return 3;
+  // 跳著打（例：「易康」→「易舒康活」）
+  let k = 0; for (const ch of text) if (ch === word[k]) k++;
+  if (k === word.length && word.length >= 2) return 2;
+  // 打錯一個字（4 個字以上才算，避免亂配）
+  if (word.length >= 3) for (let i = 0; i + word.length - 1 <= text.length; i++) for (const L of [word.length - 1, word.length, word.length + 1]) { if (L > 0 && i + L <= text.length && fzEdit1(text.slice(i, i + L), word)) return 1.5; }
+  // 兩個字打錯一個（例：「脈憂」→「脈優」）：對上的那個字不能是「錠、色、藥」這類常見字
+  if (word.length === 2) {
+    const common = /[錠色毫克膠囊片的藥粒顆白圓形]/;
+    for (let i = 0; i + 2 <= text.length; i++) { const a = text.slice(i, i + 2); if ((a[0] === word[0] && !common.test(word[0])) || (a[1] === word[1] && !common.test(word[1]))) return 0.5; }
+  }
+  // 一半以上的兩字組合對得上
+  if (word.length >= 3) { const bg = []; for (let i = 0; i < word.length - 1; i++) bg.push(word.slice(i, i + 2)); const hit = bg.filter((b) => text.includes(b)).length; if (hit / bg.length >= 0.5) return 1; }
+  return 0;
+};
+const fzMedText = (m) => fzNorm([m.name, m.ingredient, m.indication, (m.cautions || []).join(' '), m.look, m.notes, m.dose, m.meal, (m.slots || []).map((k) => slotOf(k)?.label).join(' '), (m.avoid || []).join(' ')].join(' '));
+const fzMatch = (m, q) => {
+  const words = String(q || '').trim().split(/[\s,，、]+/).filter(Boolean);
+  if (!words.length) return 1;
+  const t = fzMedText(m);
+  let total = 0;
+  for (const w0 of words) {
+    const w = fzNorm(w0);
+    let sc = fzScore(t, w);
+    if (!sc && w.length > 1 && w.endsWith('色')) sc = fzScore(t, w.slice(0, -1)) * 0.9;   // 「白色」也找得到「白 圓形」
+    if (!sc) for (const [k, more] of FZ_ALIAS) if (w.includes(k) || k.includes(w)) { for (const x of more.split(' ')) sc = Math.max(sc, fzScore(t, fzNorm(x)) * 0.8); }
+    if (!sc) return 0;
+    total += sc;
+  }
+  return total;
+};
 const FindMyMeds = ({ data, onOpen }) => {
   const [q, setQ] = useState('');
   const [slot, setSlot] = useState('');
   const today = dateKey();
   const meds = (data.meds || []).filter((m) => medActive(m, today));
-  const kw = q.trim().toLowerCase();
-  const hit = (m) => !kw || [m.name, m.look, m.notes, m.ingredient, m.dose, m.meal].some((v) => String(v || '').toLowerCase().includes(kw));
-  const list = meds.filter((m) => (!slot || (m.slots || []).includes(slot)) && hit(m));
+  // 長輩看不到還沒確認的用途、注意事項，搜尋也不用那些字
+  const list = meds.filter((m) => !slot || (m.slots || []).includes(slot))
+    .map((m) => ({ m, sc: fzMatch(m.infoOk ? m : { ...m, indication: '', cautions: [] }, q) }))
+    .filter((x) => x.sc > 0).sort((a, b) => b.sc - a.sc)
+    .filter((x, i, arr) => x.sc >= 1 || arr[0].sc < 1)   // 有比較準的結果，就不列只差一點點的
+    .map((x) => x.m);
   return (
     <div className="space-y-4">
       <div className="bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100 space-y-3">
         <div className="text-3xl font-black text-gray-900">找我的藥</div>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="打藥名或顏色，例如：血壓、白色" aria-label="找我的藥"
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="打一部分就好，例如：血壓、白色、易康" aria-label="找我的藥"
           className="w-full border-2 border-gray-200 rounded-2xl px-4 py-3 text-2xl font-bold focus:border-blue-500 outline-none" />
         <div className="grid grid-cols-5 gap-2">
           {[['', '全部'], ...SLOTS.map((s) => [s.key, s.label])].map(([k, l]) => (
@@ -1360,11 +1411,11 @@ const FindMyMeds = ({ data, onOpen }) => {
             <MedThumb med={m} size="w-32 h-32" placeholder={false} />
             <div className="min-w-0 flex-1">
               <div className="text-2xl font-black text-gray-900 leading-tight">{m.name} <span className="text-xl font-bold text-gray-500 whitespace-nowrap">{m.dose}</span></div>
-              {lookShort(m.look) && <div className="text-lg font-bold text-gray-700 leading-snug mt-1">外觀：{lookShort(m.look)}</div>}
+              <UseLine med={m} elder className="text-lg font-bold text-teal-800 leading-snug mt-1" />
               <div className="text-lg font-bold text-gray-500 leading-snug mt-0.5">{(m.slots || []).map((k) => slotOf(k).label).join('、')}{m.meal && m.meal !== '不限' ? `｜${m.meal}` : ''}</div>
             </div>
           </div>
-          <MedTags med={m} big elder /><MedInfo med={m} big elder />
+          <MedTags med={m} big elder />{lookShort(m.look) && <div className="text-lg font-bold text-gray-700 leading-snug">外觀：{lookShort(m.look)}</div>}<MedInfo med={m} big elder noUse />
           <div className="text-base text-blue-600 font-bold mt-1.5">點我看注意事項 ›</div>
         </div>
       ))}
@@ -1874,10 +1925,10 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                                 <MedThumb med={m} size="w-28 h-28" placeholder={false} />
                                 <div className="min-w-0 flex-1">
                                   <div className="text-2xl font-black text-gray-900 leading-tight">{m.name} <span className="text-xl font-bold text-gray-500 whitespace-nowrap">{m.dose}</span></div>
-                                  {lookShort(m.look) && <div className="text-lg font-bold text-gray-800 leading-snug mt-1">外觀：{lookShort(m.look)}</div>}
+                                  <UseLine med={m} elder className="text-lg font-bold text-teal-800 leading-snug mt-1" />
                                 </div>
                               </div>
-                              <MedTags med={m} big elder /><MedInfo med={m} big elder />
+                              <MedTags med={m} big elder />{lookShort(m.look) && <div className="text-lg font-bold text-gray-800 leading-snug">外觀：{lookShort(m.look)}</div>}<MedInfo med={m} big elder noUse />
                               <div className="text-base text-blue-600 font-bold mt-1.5">點我看注意事項 ›</div>
                             </div>
                           ))}
@@ -3245,8 +3296,8 @@ const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds, on
             <div className="text-lg font-black text-gray-900 leading-snug">{m.name}</div>
             <div className="font-bold text-gray-600 shrink-0">{m.dose}</div>
           </div>
-          {lookShort(m.look) && <div className="text-sm font-bold text-gray-700 leading-snug">外觀：{lookShort(m.look)}</div>}
-          <div className="-mt-1"><MedTags med={m} /></div><MedInfo med={m} />
+          <UseLine med={m} className="text-sm font-bold text-teal-800 leading-snug mt-1" />
+          <div className="-mt-1"><MedTags med={m} /></div>{lookShort(m.look) && <div className="text-sm font-bold text-gray-700 leading-snug">外觀：{lookShort(m.look)}</div>}<MedInfo med={m} noUse />
         </div>
       </div>
       {m.notes && <div className="text-sm text-gray-700 mt-1.5 leading-snug">{m.notes}</div>}
@@ -4015,8 +4066,9 @@ const MedTable = ({ data }) => {
                       <MedThumb med={m} size="w-24 h-24" placeholder={false} />
                       <div className="min-w-0 flex-1">
                         <div className="text-lg font-black text-gray-900 leading-snug">{m.name} <span className="text-base font-bold text-gray-600 whitespace-nowrap">{m.dose}</span></div>
-                        <div className="text-sm text-gray-700 font-bold leading-snug mt-0.5">外觀：{m.look || <span className="text-gray-400 font-normal">未填（到「藥品設定」補上）</span>}</div>
-                        <div className="-mt-1"><MedTags med={m} /></div><MedInfo med={m} />
+                        <UseLine med={m} className="text-sm font-bold text-teal-800 leading-snug mt-0.5" />
+                        <div className="-mt-1"><MedTags med={m} /></div>
+                        <div className="text-sm text-gray-700 font-bold leading-snug mt-1">外觀：{lookShort(m.look) || <span className="text-gray-400 font-normal">未填（到「藥品設定」補上）</span>}</div><MedInfo med={m} noUse />
                       </div>
                     </div>
                     {m.notes && <div className="text-sm text-amber-900 bg-amber-50 rounded-lg px-2 py-1 mt-1.5 leading-snug">{m.notes}</div>}
@@ -4972,7 +5024,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                       <button onClick={() => setEditing(m)} className="p-1.5 rounded-lg bg-gray-100 text-gray-600 shrink-0" aria-label="編輯"><EditIcon className="w-5 h-5" /></button>
                       <button onClick={() => delMed(m.id)} className="p-1.5 rounded-lg bg-red-50 text-red-600 shrink-0" aria-label="刪除"><TrashIcon className="w-5 h-5" /></button>
                     </div>
-                    {lookShort(m.look) && <div className="text-sm font-bold text-gray-700 leading-snug mt-0.5">外觀：{lookShort(m.look)}</div>}
+                    <UseLine med={m} className="text-sm font-bold text-teal-800 leading-snug mt-1" />
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       {m.slots.map((s) => <span key={s} className={`text-xs font-bold text-white px-2 py-0.5 rounded ${slotOf(s).solid}`}>{slotOf(s).label}</span>)}
                       {(m.startDate || m.endDate) && (
@@ -4981,7 +5033,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                         </span>
                       )}
                     </div>
-                    <div className="-mt-1"><MedTags med={m} /></div><MedInfo med={m} />
+                    <div className="-mt-1"><MedTags med={m} /></div>{lookShort(m.look) && <div className="text-sm font-bold text-gray-700 leading-snug">外觀：{lookShort(m.look)}</div>}<MedInfo med={m} noUse />
                   </div>
                 </div>
                 {m.notes && <div className="text-sm text-gray-600 mt-1.5 leading-snug">{m.notes}</div>}
