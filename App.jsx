@@ -1966,6 +1966,19 @@ const runRxOCR = async (canvas, onProgress, lang = 'chi_tra+eng', psm = '3') => 
   const { data } = await worker.recognize(canvas);
   return data.text || '';
 };
+// 給雲端辨識的照片：框選的範圍或整張，長邊最多 2800（太小就放大到 1600），JPEG 控制在 1.9MB 以內
+const ocrJpeg = (source, rect) => {
+  const sw = source.width; const sh = source.height;
+  const r = rect ? { x: rect.x * sw, y: rect.y * sh, w: Math.max(8, rect.w * sw), h: Math.max(8, rect.h * sh) } : { x: 0, y: 0, w: sw, h: sh };
+  const long = Math.max(r.w, r.h);
+  const k = Math.min(3, Math.max(1600 / long, Math.min(1, 2800 / long)));
+  const c = document.createElement('canvas'); c.width = Math.round(r.w * k); c.height = Math.round(r.h * k);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+  x.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+  for (const q of [0.92, 0.85, 0.75, 0.65]) { const b64 = c.toDataURL('image/jpeg', q).split(',')[1]; if (b64.length * 0.75 < 1.9e6) return b64; }
+  return c.toDataURL('image/jpeg', 0.55).split(',')[1];
+};
 // 本機辨識：先處理照片（放大、拉對比、扶正），英文和中文分開認（英文藥名、QD／PC 單獨用英文認準很多）
 const ocrRxPhoto = async (prep, rect, onProgress) => {
   const p = ocrPrepare(prep.source || prep.color, rect);
@@ -2468,7 +2481,7 @@ const matchBagLocal = (text, meds, db) => {
 };
 
 // 框選藥名那一塊：手指在照片上拉一個框（只認框起來的地方，會放大來認，比整張準很多）
-const CropBox = ({ src, rect, onChange, onUse, onWhole, onRetake }) => {
+const CropBox = ({ src, rect, onChange, onUse, onWhole, onRetake, cloud }) => {
   const boxRef = useRef(null);
   const start = useRef(null);
   const pos = (e) => {
@@ -2485,14 +2498,16 @@ const CropBox = ({ src, rect, onChange, onUse, onWhole, onRetake }) => {
   const ok = rect && rect.w >= 0.04 && rect.h >= 0.02;
   return (
     <div className="space-y-3">
-      <p className="text-sm font-bold text-gray-800">用手指在照片上拉一個框，框住<span className="text-blue-700">藥名和用法</span>那一塊，會放大來辨識，比整張準很多。</p>
+      <p className="text-sm font-bold text-gray-800">{cloud ? '可以直接按「整張辨識」。藥袋很大、很皺或字很小時，' : ''}用手指在照片上拉一個框，框住<span className="text-blue-700">藥名、用法和外觀</span>那一塊，會放大來辨識，比整張準很多。</p>
       <div ref={boxRef} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} className="relative select-none rounded-xl overflow-hidden bg-gray-100" style={{ touchAction: 'none' }}>
         <img src={src} alt="要辨識的照片" draggable={false} className="w-full block pointer-events-none" />
         {rect && <div className="absolute border-4 border-blue-500 bg-blue-500/10 pointer-events-none" style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%`, boxShadow: '0 0 0 9999px rgba(15,23,42,.45)' }} />}
       </div>
-      <button onClick={onUse} disabled={!ok} className={`w-full font-black py-4 rounded-2xl text-lg ${ok ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-400'}`}>{ok ? '辨識框起來的地方' : '先拉一個框'}</button>
+      {ok
+        ? <button onClick={onUse} className="w-full font-black py-4 rounded-2xl text-lg bg-blue-600 text-white">辨識框起來的地方</button>
+        : <button onClick={onWhole} className="w-full font-black py-4 rounded-2xl text-lg bg-blue-600 text-white">整張辨識</button>}
       <div className="grid grid-cols-2 gap-2">
-        <button onClick={onWhole} className="bg-blue-50 text-blue-700 font-black py-3 rounded-2xl">整張辨識</button>
+        {ok ? <button onClick={() => onChange(null)} className="bg-blue-50 text-blue-700 font-black py-3 rounded-2xl">取消框選</button> : <span />}
         <button onClick={onRetake} className="bg-gray-100 text-gray-700 font-black py-3 rounded-2xl">重新拍</button>
       </div>
     </div>
@@ -2531,7 +2546,6 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     prepRef.current = prep;
     setPhoto(prep.url);
     if (forceAI) { recognize(null, true); return; }
-    if (serverMode && gOkRef.current !== false) { recognize(null); return; }   // 有 Google 雲端辨識就整張交給它，不用框選
     setCrop(null);
     setStage('crop');
   };
@@ -2550,14 +2564,14 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     // 0) 伺服器有設定 Google 雲端辨識：照片交給 Google 認文字（辨識完伺服器立刻永久刪除），準確度高很多
     let googleOk = false;
     if (!forceAI && serverMode && gOkRef.current !== false) {
-      setProgress({ text: 'Google 雲端辨識中…', pct: 0.35 });
+      setProgress({ text: `Google 雲端辨識中…${rect ? '（只認框起來的地方）' : ''}`, pct: 0.35 });
       try {
-        const body = JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' });
+        const body = JSON.stringify({ image: ocrJpeg(prep.source || prep.color, rect), mime: 'image/jpeg' });
         const r = parseUrl ? await fetch(parseUrl.replace(/\/parse$/, '/ocr'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }) : await api('/api/ocr', { method: 'POST', body });
         const j = await r.json().catch(() => ({}));
         if (r.status === 503) gOkRef.current = false;
         if (r.ok && j.text) {
-          text = j.text; items = parseRxText(text); mode = 'Google 雲端辨識'; googleOk = items.length > 0;
+          text = j.text; items = parseRxText(text); mode = rect ? 'Google 雲端辨識（框選）' : 'Google 雲端辨識'; googleOk = items.length > 0;
           if (!items.length) note = 'Google 有讀到文字，但看不出藥名和用法，請看下面的辨識文字';
         } else if (r.status !== 503) note = `Google 雲端辨識無法使用${j.error ? `（${j.error}）` : ''}，改用手機辨識`;
       } catch (err) { note = 'Google 雲端辨識連不上，改用手機辨識'; }
@@ -2720,7 +2734,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
         )}
 
         {stage === 'crop' && photo && (
-          <CropBox src={photo} rect={crop} onChange={setCrop}
+          <CropBox src={photo} rect={crop} onChange={setCrop} cloud={serverMode && gOkRef.current !== false}
             onUse={() => recognize(crop)} onWhole={() => recognize(null)} onRetake={() => { setStage('pick'); setPhoto(null); }} />
         )}
 
