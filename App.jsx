@@ -2115,7 +2115,7 @@ const RX_COLOR = /(白|黃|紅|粉紅|橘|橙|綠|藍|紫|棕|褐|咖啡|灰|黑
 const parseRxLabeled = (lines) => {
   const all = lines.join('\n');
   const pick = (re) => { const m = all.match(re); return m ? m[1].trim() : ''; };
-  const zh = pick(/中文(?:藥品|品名|藥名)(?:名稱)?\s*[:：]?\s*([^\n]+)/);
+  const zh = pick(/(?:中文(?:藥品|品名|藥名)|藥品中文名)(?:名稱)?\s*[:：]?[^\S\n]*([^\n]+)/);
   const en = pick(/英文(?:藥品|品名|藥名)(?:名稱)?\s*[:：]?\s*([^\n]+)/);
   let ing = pick(/成\s*\n?\s*[份分]\s*[:：]\s*([^\n]+)/) || pick(/(?:^|\n)成\s*[份分]?\s*\n\s*([A-Za-z][^\n]+)/) || pick(/(?:主成分|學名)[^\S\n]*[:：][^\S\n]*([^\n]+)/);
   const strength = pick(/含量(?:單位)?\s*[:：]?\s*([\d.]+\s*(?:MG|MCG|G|ML|IU|%))/i);
@@ -2139,6 +2139,29 @@ const parseRxLabeled = (lines) => {
     notes: notes || (ind ? `用途：${ind}` : ''), look: look.slice(0, 80), ingredient: [ing, strength].filter(Boolean).join(' ').slice(0, 80),
     indication: ind, nhiCode: nhi,
     nameEv: [zh, en, ing].filter(Boolean).join(' '), useEv: useText.trim(),
+  }];
+};
+// 欄位標題和內容被拆開、順序也亂掉的單一藥品藥袋（Google 辨識常見）：不看標題，直接看每一行「長得像什麼」
+const RX_ZH_FORM = /[一-鿿]{2,20}(膜衣錠|糖衣錠|腸溶錠|口溶錠|持續性藥效錠|持續釋放錠|緩釋錠|軟膠囊|膠囊|錠|顆粒|散|液|糖漿|軟膏|乳膏|貼片|滴劑)/;
+const parseRxContent = (lines) => {
+  const body = lines.filter((l) => !/姓名|病歷|調劑日期|領藥號|醫院|診所|藥局|電話|地址/.test(l));
+  const val = (l) => { const m = l.match(/^([^:：]{1,12})[:：]\s*(.*)$/); return (m && /[一-鿿]/.test(m[1]) ? m[2] : l).trim(); };
+  const zhs = body.filter((l) => RX_ZH_FORM.test(val(l)) && !/用法|適應|治療|注意|公司|製藥|藥廠|外觀|[形色]/.test(val(l)));
+  const ens = body.filter((l) => /[A-Za-z]{3,}.*\d+(\.\d+)?\s*(mg|mcg|μg|ug|g|ml|iu|%)/i.test(val(l)) && !/[一-鿿]{3,}/.test(val(l)));
+  if (zhs.length > 1 || ens.length > 1 || (!zhs.length && !ens.length)) return null;
+  const usage = body.find((l) => /每[天日]|一[天日]|睡前|飯[前後]|餐[前後]|口服|需要時|\b(QD|BID|TID|QID|HS|PRN)\b/i.test(l) && !RX_ZH_FORM.test(val(l))) || '';
+  if (!usage) return null;
+  const zh = zhs[0] ? val(zhs[0]).replace(/[“”"「」『』][^“”"「」『』]{1,8}[“”"「」『』]\s*/g, '').replace(/的(?=腸溶|膜衣|糖衣)/, '') : '';
+  const en = ens[0] ? val(ens[0]) : '';
+  const ingLine = body.find((l) => /^[A-Z][A-Z\s\-]{3,40}$/.test(val(l)) && !/\b(TAB|CAP|MG)\b/.test(val(l)));
+  const ing = ingLine ? val(ingLine) : '';
+  const useText = val(usage).replace(/(\d)\.\s*(?=[顆粒錠包片])/g, '$1 ').replace(/\(包\)\s*\/\s*CC/gi, '');
+  const look = (body.find((l) => RX_COLOR.test(l) && /形|錠|膠囊|刻|標/.test(l) && !/用法/.test(l)) || '').replace(/^外\s*[觀覲餐]?\s*[:：]?\s*/, '');
+  const daysLine = body.find((l) => /\d{1,3}\s*[日天]/.test(l) && !/日期/.test(l)) || '';
+  return [{
+    name: zh || en, dose: detectDose(useText) || '', freq: detectFreq(useText), meal: detectMeal(useText), days: detectDays(daysLine),
+    notes: '', look: look.slice(0, 80), ingredient: ing ? ing.charAt(0) + ing.slice(1).toLowerCase() : '',
+    nameEv: [en, zh].filter(Boolean).join(' '), useEv: useText,
   }];
 };
 // 表格被拆開的藥袋（先列出所有藥名，再列出所有用法）：照順序把藥名和用法配對
@@ -2169,6 +2192,8 @@ const parseRxText = (rawText) => {
   if (labeled) return labeled;
   const cols = parseRxColumns(lines);
   if (cols) return cols;
+  const content = parseRxContent(lines);
+  if (content) return content;
   const bag = parseRxBag(lines);
   if (bag) return bag;
   const isDrug = (l) => RX_DRUG.test(l) && !RX_SKIP.test(l);

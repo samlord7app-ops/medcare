@@ -82,7 +82,8 @@ async function recognize(imageB64, mime = 'image/jpeg') {
   ]);
   let id = '';
   try {
-    const up = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=zh&fields=id', {
+    // 不指定 ocrLanguage：指定「zh」會被 Google 回 400 Invalid Value；不指定時 Google 會自動判斷中英文（實測繁中、英文都正確）
+    const up = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
       method: 'POST', headers: { Authorization: `Bearer ${t}`, 'Content-Type': `multipart/related; boundary=${boundary}` }, body, signal: AbortSignal.timeout(60000),
     });
     const uj = await up.json().catch(() => ({}));
