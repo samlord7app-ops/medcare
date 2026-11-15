@@ -38,6 +38,7 @@ const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = process.env.MEDCARE_DATA_DIR || path.join(ROOT, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
+const drugdb = require('./drugdb');   // 食藥署藥品外觀資料（公開資料，給手機本機比對藥名、外觀）
 const storage = require('./storage');   // 選配：Upstash 雲端備份（Render 免費版用）
 const readJSON = (f, def) => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); } catch (e) { return def; } };
 const writeJSON = (f, obj) => {
@@ -145,7 +146,7 @@ const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !=
 const isStr = (v, max = 5e6) => typeof v === 'string' && v.length > 0 && v.length < max;
 function sanitizeWire(d) {
   if (!d || typeof d !== 'object' || !isStr(d.enc) || !d.e2e || !isStr(d.e2e.salt, 200) || !isStr(d.e2e.check, 500)) return null;
-  const settings = pickKeys(d.settings || {}, ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled']);
+  const settings = pickKeys(d.settings || {}, ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled', 'ringSec']);
   if (settings.pillbox) settings.pillbox = pickKeys(settings.pillbox, ['enabled', 'days', 'lastRefill', 'alertBefore']);
   return {
     version: d.version,
@@ -400,12 +401,13 @@ async function lineLateFollowup(T, k) {
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
 // 規則（都從「吃藥時間」算起）：
 //   ・長輩：吃藥時間開始響第 1 輪；之後每隔「未服用每隔（分）再提醒」開始下一輪（從上一輪「開始」算）
-//     每一輪＝同一則通知每 1 秒重響一次、持續 60 秒（通知欄永遠只有一則）
+//     每一輪＝家屬設定：只響一次，或同一則通知每 1 秒重響、連續 10 秒（通知欄永遠只有一則）
 //   ・家屬「還沒吃」：吃藥時間＋再提醒分鐘數（第 2 輪開始時），只發一次
 //   ・判定漏服：吃藥時間＋判定漏服分鐘數
 //   ・「等一下」：延後期間不響；延後時間到響一輪，之後照原本的輪次時間
 //   ・任何地方記錄吃了、延後、或判定漏服，正在響的那一輪立刻停
-const RING_SECONDS = 60;
+// 每一輪響幾秒：家屬在設定選「只響一次」（1）或「連續響 10 秒」（10，預設）
+const ringSecOf = (d) => (Number(d?.settings?.ringSec) === 1 ? 1 : 10);
 const repeatMinOf = (d) => Math.max(2, Number(d.settings?.repeatMin || 5));
 // 正在響的那一輪：key → { timer, n }
 function stopBurst(T, key) {
@@ -429,7 +431,7 @@ function startBurst(T, x, k, round) {
     const d = T.store.data;
     const sn = d?.snooze?.[x.key];
     const done = !d || resolved(doseRec(d.logs, k, x)) || (sn && sn.date === k && sn.until > Date.now());
-    if (done || b.n >= RING_SECONDS || dateKey() !== k) { stopBurst(T, x.key); return; }
+    if (done || b.n >= ringSecOf(d) || dateKey() !== k) { stopBurst(T, x.key); return; }
     b.n += 1;
     // 每秒一則：只留 30 秒有效，晚到的就丟掉，不會在吃完之後才冒出來
     await pushTo(T, 'elder', { ...payload, ring: b.n }, 30);
@@ -437,7 +439,7 @@ function startBurst(T, x, k, round) {
   b.timer = setInterval(ring, 1000);
   T.bursts.set(x.key, b);
   ring();
-  console.log(`通知 ${label(T)} 長輩：${payload.title}（每秒響、持續 ${RING_SECONDS} 秒）`);
+  console.log(`通知 ${label(T)} 長輩：${payload.title}（${ringSecOf(T.store.data) === 1 ? '只響一次' : `每秒響、持續 ${ringSecOf(T.store.data)} 秒`}）`);
 }
 
 async function tick(T) {
@@ -497,7 +499,7 @@ async function tick(T) {
       st.round = round;
       // 伺服器剛重開、這一輪已經過了一大半：不補響（下一輪照常）
       const intoRound = elapsed - (round - 1) * repeatMs;
-      if (intoRound <= RING_SECONDS * 1000 + 15000) startBurst(T, x, k, round);
+      if (intoRound <= ringSecOf(d) * 1000 + 15000) startBurst(T, x, k, round);
     }
   }
   await lineMissedSummary(T, k);
@@ -821,6 +823,8 @@ function normVisionResult(j) {
   const lines = (Array.isArray(root?.lines) ? root.lines.map(String) : rawText.split('\n')).filter(Boolean).map((l) => l.slice(0, 200)).slice(0, 120);
   return { medications: meds, lines, source: 'vision' };
 }
+let visionForm = null;   // 記住對方要哪一種格式（JSON 或上傳檔案），之後只送一次，不浪費對方的次數
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function parseVision(imageB64, mime) {
   const call = async (asForm) => {
     let body; const headers = { Accept: 'application/json' };
@@ -836,11 +840,22 @@ async function parseVision(imageB64, mime) {
     let j = null; try { j = JSON.parse(t); } catch (e) {}
     return { r, j, t };
   };
-  let { r, j, t } = await call(false);
-  if (!r.ok && [400, 405, 415, 422].includes(r.status)) ({ r, j, t } = await call(true));   // 對方要的是上傳檔案（multipart）
+  let form = visionForm === true;
+  let { r, j, t } = await call(form);
+  if (!r.ok && visionForm === null && [400, 405, 415, 422].includes(r.status)) { form = true; ({ r, j, t } = await call(true)); }   // 對方要的是上傳檔案（multipart）
+  // 429 太多請求：照對方說的秒數（最多 20 秒）等一下，再試一次
+  if (r.status === 429 || r.status === 503) {
+    const wait = Math.min(20, Math.max(3, Number(r.headers.get('retry-after')) || 8));
+    console.warn(`藥品辨識服務 ${r.status}，${wait} 秒後再試一次`);
+    await sleep(wait * 1000);
+    ({ r, j, t } = await call(form));
+  }
+  if (r.ok) visionForm = form;
   if (!r.ok) {
-    const why = j?.error || j?.detail || j?.message;
-    throw new Error(`藥品辨識服務錯誤 ${r.status}${why ? `：${String(typeof why === 'string' ? why : JSON.stringify(why)).slice(0, 120)}` : ''}`);
+    const why = j?.error || j?.detail || j?.message || (!j && t ? t.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
+    const hint = r.status === 429 ? '辨識服務太忙或用量到上限，請過一兩分鐘再試' : r.status === 503 || r.status === 502 ? '辨識服務還沒醒或暫時故障，請過一分鐘再試' : '';
+    console.warn(`藥品辨識服務錯誤 ${r.status}：${String(typeof why === 'string' ? why : JSON.stringify(why)).slice(0, 300)}`);
+    throw new Error(`${hint || '藥品辨識服務錯誤'}（${r.status}${why ? `：${String(typeof why === 'string' ? why : JSON.stringify(why)).slice(0, 80)}` : ''}）`);
   }
   if (!j) throw new Error(`藥品辨識服務回傳的不是 JSON：${t.slice(0, 80)}`);
   const out = normVisionResult(j);
@@ -1218,6 +1233,7 @@ const server = http.createServer(async (req, res) => {
     // 專業人員協助設定：專業人員的手機沒有存取碼，靠一次性的協助代碼（sid）
     const am = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})(\/[a-z]+)?$/);
     if (am && (am[2] === '/status' || am[2] === '/payload' || am[2] === '/parse')) return await handleAssistPublic(req, res, am[1], am[2]);
+    if (p === '/api/drugdb' && req.method === 'GET') return await drugdb.handle(req, res);
 
     const T = byKey.get(String(req.headers['x-medcare-key'] || url.searchParams.get('key') || ''));
     if (!T) return send(res, 401, { error: '存取碼錯誤，請用家人給的完整連結開啟' });
@@ -1314,6 +1330,7 @@ const server = http.createServer(async (req, res) => {
         label: label(T),
         publicUrl: cfg.publicUrl,
         e2e: !!T.store.data?.enc,
+        drugdb: drugdb.status(),
         push: { enabled: !!webpush, elder: T.subs.filter((s) => s.role === 'elder').length, family: T.subs.filter((s) => s.role === 'family').length },
         line: { enabled: !!(cfg.lineToken && cfg.lineSecret), elder: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'elder').length, family: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'family').length },
       });
@@ -1325,6 +1342,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+drugdb.init(DATA_DIR);
 server.listen(cfg.port, () => {
   const base = cfg.publicUrl || `http://localhost:${cfg.port}`;
   console.log('\n用藥小幫手伺服器已啟動（多位長輩版）');

@@ -275,9 +275,11 @@ const medSpeech = (m) => {
 // ---------- 聲音：系統嗶聲＋語音（沿用原版，增加重複嗶聲） ----------
 // 長輩版可以切成「靜音」：不嗶、不念，只顯示文字（手機支援的話改成震動）
 const SOUND = { muted: false };
+// 連續響幾秒：嗶聲每 0.6 秒一次，響完再念
+const ringBeeps = (sec) => (Number(sec) === 1 ? 2 : Math.round((Number(sec) || 10) / 0.6));
 const triggerAudio = (text, beeps = 1) => {
   if (SOUND.muted) {
-    try { navigator.vibrate?.(beeps > 1 ? [400, 150, 400, 150, 400] : [300]); } catch (e) {}
+    try { navigator.vibrate?.(beeps > 3 ? Array.from({ length: Math.min(30, beeps) }, (_, i) => (i % 2 ? 200 : 400)) : beeps > 1 ? [400, 150, 400, 150, 400] : [300]); } catch (e) {}
     return;
   }
   try {
@@ -364,6 +366,7 @@ const defaultData = () => ({
     slots: { ...DEFAULT_SLOT_TIMES },
     graceMin: 30,     // 超過幾分鐘仍未服用 → 判定漏服並通知家屬
     repeatMin: 5,     // 未服用時每隔幾分鐘再提醒一次
+    ringSec: 10,      // 每一輪提醒：1＝只響一次，10＝連續響 10 秒
     snoozeMin: 10,    // 按「等一下」延後幾分鐘
     preMin: 30,       // 飯前的藥：比用餐時間提早幾分鐘提醒
     postMin: 30,      // 飯後的藥：用餐時間之後幾分鐘提醒
@@ -501,7 +504,7 @@ const loadSavedKey = async (e2e) => {
 };
 
 // 上傳格式：完整資料整包加密放在 enc，另外只留排程需要的欄位（伺服器看得懂、也會改的部分）
-const PLAIN_SETTINGS = ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled'];
+const PLAIN_SETTINGS = ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled', 'ringSec'];
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
 const toWire = async (d, e2e) => {
   const events = await Promise.all((d.events || []).map(async (e) => {
@@ -1056,13 +1059,13 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
 
   // 從通知點進來時，手機規定要先碰一下畫面才能出聲：碰一下才開始念
   const [armed, setArmed] = useState(!alarm.fromNotice);
-  // 每 20 秒重複一次，直到按下按鈕
+  // 每一輪：家屬設定「只響一次」或「連續響 10 秒」，響完念一次；下一輪照「未服用每隔幾分鐘再提醒」
+  const ringSec = Number(data.settings.ringSec) === 1 ? 1 : 10;
   useEffect(() => {
     if (!armed) return undefined;
-    triggerAudio(speech, alarm.kind === 'late' ? 3 : 2);
-    const t = setInterval(() => triggerAudio(speech, 2), 20000);
-    return () => { clearInterval(t); stopSpeech(); };
-  }, [speech, alarm.kind, muted, armed]);
+    triggerAudio(speech, ringBeeps(ringSec));
+    return () => { stopSpeech(); };
+  }, [speech, alarm.kind, muted, armed, ringSec]);
   // 這個畫面開著時，告訴 sw.js：同一杯的每秒通知先不要出聲，免得和這裡的鈴聲、語音疊在一起
   useEffect(() => {
     if (!doseKey || alarm.kind === 'call') return undefined;
@@ -1228,7 +1231,7 @@ const FindMyMeds = ({ data, onOpen }) => {
       {!list.length && <div className="text-2xl font-bold text-gray-500 text-center py-8">{meds.length ? '找不到，換個字試試看' : '還沒有設定藥品'}</div>}
       {list.map((m) => (
         <button key={m.id} onClick={() => onOpen(m)} className="w-full text-left bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100 active:scale-[0.98] transition-all">
-          {m.photo && <img src={m.photo} alt={`${m.name}的照片`} className="w-24 h-24 rounded-2xl object-cover border border-gray-200 mb-2" />}
+          {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-24 h-24 rounded-2xl object-cover border border-gray-200 mb-2" />}
           <div className="flex justify-between items-baseline gap-2">
             <span className="text-2xl font-black text-gray-900">{m.name}</span>
             <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
@@ -1248,7 +1251,7 @@ const MedDetail = ({ med, data, onClose, onAsk, elder = false }) => (
     <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
       <div className="flex justify-between items-start">
         <div>
-          {med.photo && <img src={med.photo} alt={`${med.name}的照片`} className="w-32 h-32 rounded-2xl object-cover border border-gray-200 mb-2" />}
+          {medImg(med) && <img src={medImg(med)} onError={hideBrokenImg} alt={`${med.name}的照片`} className="w-32 h-32 rounded-2xl object-cover border border-gray-200 mb-2" />}
           <div className="text-3xl font-black text-gray-900">{med.name}</div>
           <div className="text-xl text-gray-600 font-bold mt-1">{med.dose}｜{(med.slots || []).map((s) => `${slotOf(s).label} ${data.settings.slots[s]}`).join('、')}</div>
           {med.look && <div className="text-xl text-gray-800 font-bold mt-1">外觀：{med.look}</div>}
@@ -1729,7 +1732,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                           {cellNos.length > 0 && <div className="text-2xl font-black text-gray-900 bg-white rounded-2xl px-4 py-2 border-2 border-gray-300">打開第 {cellNos.join('、')} 格</div>}
                           {x.meds.map((m) => (
                             <button key={m.id} onClick={() => setDetail(m)} className="w-full text-left bg-white rounded-2xl p-4 shadow-sm active:scale-[0.98] transition-all">
-                              {m.photo && <img src={m.photo} alt={`${m.name}的照片`} className="w-20 h-20 rounded-xl object-cover border border-gray-200 mb-2" />}
+                              {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-20 h-20 rounded-xl object-cover border border-gray-200 mb-2" />}
                               <div className="flex justify-between items-baseline gap-2">
                                 <span className="text-2xl font-black text-gray-900">{m.name}</span>
                                 <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
@@ -2052,6 +2055,18 @@ const supportRatio = (a, b) => {
 
 // AI 回傳 → 只採用「照片原文」，用法由本機規則從原文判斷（AI 只負責抄字，不負責解讀）
 const fromAI = (m) => {
+  // 藥品辨識服務（drug-info-agent）：直接給品項、用法、注意事項、外觀；用法原文判斷不出來的才用它整理好的欄位
+  if (m.source === 'vision') {
+    const use = m.usageEvidence || '';
+    const flags = [];
+    if (!use) flags.push('辨識服務沒有給用法，時段、劑量請對照藥袋自己填');
+    return {
+      name: m.name || '', dose: detectDose(use) || detectDose(m.dose || '') || '', freq: detectFreq(use) || detectFreq(m.freqText || ''), meal: detectMeal(use) || detectMeal(m.mealText || ''),
+      days: detectDays(use) || detectDays(m.daysEvidence || '') || Number((String(m.daysEvidence || '').match(/\d{1,3}/) || [])[0]) || 0,
+      notes: m.notes || '', look: m.look || '', ingredient: m.ingredient || '', licenseNo: m.licenseNo || '', indication: m.indication || '',
+      nameEv: m.nameEvidence || m.name || '', useEv: use, daysEv: m.daysEvidence || '', flags,
+    };
+  }
   const use = m.usageEvidence || '';
   const rule = { dose: detectDose(use), freq: detectFreq(use), meal: detectMeal(use), days: detectDays(use) };
   const aiFreq = String(m.freq || '').toUpperCase();
@@ -2088,6 +2103,10 @@ const toRxDraft = (it) => {
     days: Number(it.days) || 0,
     freqLabel: info?.label || '',
     notes: it.notes || '',
+    look: it.look || '',
+    ingredient: it.ingredient || '',
+    licenseNo: it.licenseNo || '',
+    indication: it.indication || '',
     nameEv: it.nameEv || '',
     useEv: it.useEv || '',
     daysEv: it.daysEv || '',
@@ -2099,9 +2118,215 @@ const toRxDraft = (it) => {
 const addDays = (day, n) => { const d = new Date(`${day}T00:00:00`); d.setDate(d.getDate() + n); return dateKey(d); };
 const normName = (s) => String(s || '').toLowerCase().replace(/[（(].*?[）)]/g, '').replace(/[\s\-.]/g, '');
 
+// ---------- 食藥署藥品外觀資料：在手機上比對藥名，帶出正確藥名、外觀和官方藥品圖片 ----------
+// 資料是公開的（伺服器每週從食藥署下載一次）；照片和辨識出的文字都只在手機上比對，不會上傳
+let drugDB = null;
+let drugDBLoading = null;
+const DRUGDB_CACHE = 'medcare-drugdb-v1';
+const DRUG_FORM_EN = /\b(tablets?|tabs?|capsules?|caps?|film|coated|f\.?c\.?|s\.?c\.?|enteric|sugar|sustained|extended|controlled|modified|prolonged|release|retard|s\.?r\.?|e\.?r\.?|x\.?r\.?|c\.?r\.?|oral|orally|disintegrating|o\.?d\.?|solution|suspension|syrup|injection|inj|granules?|powder|cream|ointment|microencapsulated|soft|hard|chewable|dispersible|effervescent|mg|mcg|ug|g|ml|iu|bottle|pack)\b/g;
+const dnormEn = (s) => toHalfWidth(s).toLowerCase().replace(/"[^"]*"|\([^)]*\)/g, ' ').replace(DRUG_FORM_EN, ' ').replace(/[^a-z0-9]+/g, '');
+const dnormZh = (s) => toHalfWidth(s).replace(/[^一-鿿0-9]+/g, '');
+const ngrams = (s, n) => { const out = new Set(); if (!s) return out; if (s.length <= n) { out.add(s); return out; } for (let i = 0; i + n <= s.length; i++) out.add(s.slice(i, i + n)); return out; };
+
+// rows：[[許可證字號, 中文品名, 英文品名, 外觀, 圖片網址], …]
+const buildDrugIndex = (rows) => {
+  const items = []; const en = new Map(); const zh = new Map();
+  rows.forEach((r, id) => {
+    const ek = dnormEn(r[2] || ''); const zk = dnormZh(r[1] || '');
+    const eg = ngrams(ek, 3); const zg = ngrams(zk, 2);
+    items.push({ id, lic: r[0] || '', zh: r[1] || '', en: r[2] || '', look: r[3] || '', img: r[4] || '', eg, zg });
+    eg.forEach((g) => { let a = en.get(g); if (!a) en.set(g, (a = [])); a.push(id); });
+    zg.forEach((g) => { let a = zh.get(g); if (!a) zh.set(g, (a = [])); a.push(id); });
+  });
+  const N = Math.max(1, items.length);
+  // 純數字片段（劑量、編號）容易撞到別的藥，權重降低
+  const idf = (map, g) => Math.log(1 + N / ((map.get(g)?.length || 0) + 1)) * (/^\d+$/.test(g) ? 0.15 : /\d/.test(g) ? 0.5 : 1);
+  items.forEach((it) => {
+    it.ew = [...it.eg].reduce((t, g) => t + idf(en, g), 0);
+    it.zw = [...it.zg].reduce((t, g) => t + idf(zh, g), 0);
+  });
+  return { items, en, zh, idf, N };
+};
+
+// 一段文字（例如藥袋上藥名那一行）→ 最像的藥品（分數 0～1）
+const drugSearch = (db, text, limit = 6) => {
+  if (!db || !text) return [];
+  const A = { e: ngrams(dnormEn(text), 3), z: ngrams(dnormZh(text), 2) };
+  const hit = new Map();
+  const tally = (grams, map, key) => {
+    let aw = 0;
+    grams.forEach((g) => {
+      const list = map.get(g);
+      const w = db.idf(map, g);
+      aw += w;
+      if (!list || list.length > 4000) return;   // 太常見的片段（例如「毫克」）不拿來找
+      list.forEach((id) => { let h = hit.get(id); if (!h) hit.set(id, (h = { e: 0, z: 0 })); h[key] += w; });
+    });
+    return aw;
+  };
+  const aE = tally(A.e, db.en, 'e');
+  const aZ = tally(A.z, db.zh, 'z');
+  const out = [];
+  hit.forEach((h, id) => {
+    const it = db.items[id];
+    const se = it.ew && aE ? 0.75 * (h.e / it.ew) + 0.25 * (h.e / aE) : 0;
+    const sz = it.zw && aZ ? 0.75 * (h.z / it.zw) + 0.25 * (h.z / aZ) : 0;
+    const score = Math.min(1, Math.max(se, sz) + 0.3 * Math.min(se, sz));
+    if (score >= 0.35) out.push({ ...it, score });
+  });
+  out.sort((a, b) => b.score - a.score);
+  // 同名同外觀（不同藥廠）只留一筆
+  const seen = new Set(); const res = [];
+  for (const it of out) { const k = `${dnormZh(it.zh) || dnormEn(it.en)}|${it.look}`; if (seen.has(k)) continue; seen.add(k); res.push(it); if (res.length >= limit) break; }
+  return res;
+};
+
+const loadDrugDB = async () => {
+  if (drugDB) return drugDB;
+  if (drugDBLoading) return drugDBLoading;
+  drugDBLoading = (async () => {
+    const url = '/api/drugdb';
+    let j = null; let cache = null;
+    try { cache = await caches.open(DRUGDB_CACHE); } catch (e) {}
+    try {
+      const hit = cache && await cache.match(url);
+      if (hit && Date.now() - Number(hit.headers.get('x-saved-at') || 0) < 7 * 864e5) j = await hit.json();
+    } catch (e) {}
+    if (!j) {
+      try {
+        const r = await fetch(url);
+        if (r.ok) {
+          const text = await r.text();
+          j = JSON.parse(text);
+          try { await cache?.put(url, new Response(text, { headers: { 'Content-Type': 'application/json', 'x-saved-at': String(Date.now()) } })); } catch (e) {}
+        }
+      } catch (e) {}
+      if (!j) { try { const hit = cache && await cache.match(url); if (hit) j = await hit.json(); } catch (e) {} }   // 連不上就用舊的
+    }
+    if (!Array.isArray(j?.rows) || !j.rows.length) { drugDBLoading = null; return null; }
+    drugDB = buildDrugIndex(j.rows);
+    drugDB.at = j.at;
+    return drugDB;
+  })();
+  return drugDBLoading;
+};
+
+const DRUG_STRONG = 0.58;   // 夠像、而且明顯比第二名像，才直接採用（還是要人確認）
+const strongPick = (c) => c[0] && c[0].score >= DRUG_STRONG && (!c[1] || c[0].score - c[1].score >= 0.08 || dnormZh(c[0].zh) === dnormZh(c[1].zh));
+const fdaPatch = (c) => ({ name: c.zh || c.en, look: c.look || '', imgUrl: c.img || '', licenseNo: c.lic || '', fdaEn: c.en || '', fdaOk: true });
+
+// 本機辨識結果 × 食藥署資料：每一行（和下一行合起來）都找最像的藥，對回每一筆草稿；草稿沒抓到、但資料很確定的藥，另外新增
+const fdaMatchDrafts = (db, drafts, rawText) => {
+  if (!db) return drafts;
+  const lines = normalizeRxLines(rawText).filter((l) => !RX_SKIP.test(l) || RX_DRUG.test(l));
+  const found = [];
+  const own = lines.map((l) => drugSearch(db, l, 4));
+  lines.forEach((l, i) => {
+    let best = own[i][0] ? { i, cands: own[i] } : null;
+    // 跟上一行／下一行合起來（藥袋常是英文名一行、中文名一行）；但如果那一行自己就認得出同一種藥，就不算這一行的
+    [[i + 1, `${l} ${lines[i + 1] || ''}`], [i - 1, `${lines[i - 1] || ''} ${l}`]].forEach(([j, span]) => {
+      if (j < 0 || j >= lines.length) return;
+      const res = drugSearch(db, span, 4);
+      const nb = own[j][0];
+      if (!res[0] || (nb && nb.lic === res[0].lic && nb.score >= res[0].score - 0.05)) return;
+      if (!best || res[0].score > best.cands[0].score) best = { i, cands: res };
+    });
+    if (best && best.cands[0].score >= 0.45) found.push(best);
+  });
+  const lineOf = (d) => { const ev = normalizeRxLines(d.nameEv || d.name)[0] || ''; let bi = -1; let bs = 0; lines.forEach((l, i) => { const s = supportRatio(ev, l) || 0; if (s > bs) { bs = s; bi = i; } }); return bs >= 0.6 ? bi : -1; };
+  const used = new Set();
+  const draftLines = drafts.map(lineOf);
+  const out = drafts.map((d, n) => {
+    const di = draftLines[n];
+    // 同一行優先；前後一行只在那一行不是別的藥時才算（避免兩種藥搶同一筆）
+    let pick = null;
+    found.forEach((f, k) => {
+      if (di < 0 || used.has(k)) return;
+      const ok = f.i === di || (Math.abs(f.i - di) <= 1 && !draftLines.some((x, m) => m !== n && x === f.i));
+      if (!ok) return;
+      if (pick === null || (f.i === di && found[pick].i !== di) || (f.i === di) === (found[pick].i === di) && f.cands[0].score > found[pick].cands[0].score) pick = k;
+    });
+    let cands = pick !== null ? found[pick].cands : drugSearch(db, d.nameEv || d.name, 4);
+    if (pick !== null) used.add(pick);
+    const best = cands[0];
+    if (strongPick(cands)) return { ...d, ...fdaPatch(best), fdaCands: cands, fdaScore: best.score };
+    return { ...d, fdaCands: cands, warns: [...d.warns, cands.length ? '藥名跟食藥署資料沒有完全對上，請從下面的候選點選，或自己修改' : '食藥署藥品外觀資料裡找不到這個藥名，請對照藥袋'] };
+  });
+  // 同一種藥的英文名、中文名各一行，被當成兩筆：留下對上資料的那一筆
+  for (let n = out.length - 1; n > 0; n--) {
+    const a = out[n - 1]; const b = out[n];
+    const ka = a.licenseNo || a.fdaCands?.[0]?.lic; const kb = b.licenseNo || b.fdaCands?.[0]?.lic;
+    if (ka && ka === kb && Math.abs((draftLines[n] ?? -9) - (draftLines[n - 1] ?? -9)) <= 1) {
+      const keep = b.fdaOk && !a.fdaOk ? b : a; const drop = keep === a ? b : a;
+      out.splice(n - 1, 2, { ...keep, dose: keep.dose || drop.dose, slots: keep.slots.length ? keep.slots : drop.slots, meal: keep.meal || drop.meal, days: keep.days || drop.days, useEv: [keep.useEv, drop.useEv].filter(Boolean).join(' ') });
+      draftLines.splice(n, 1);
+    }
+  }
+  const have = new Set(out.filter((d) => d.licenseNo).map((d) => d.licenseNo));
+  found.forEach((f, k) => {
+    const best = f.cands[0];
+    if (used.has(k) || best.score < 0.72 || have.has(best.lic)) return;
+    have.add(best.lic);
+    const ctx = lines.slice(f.i, f.i + 4).join(' ');
+    const d = toRxDraft({ name: best.zh || best.en, dose: detectDose(ctx), freq: detectFreq(ctx), meal: detectMeal(ctx), days: detectDays(ctx), notes: '', nameEv: lines[f.i], useEv: ctx });
+    out.push({ ...d, ...fdaPatch(best), fdaCands: f.cands, fdaScore: best.score });
+  });
+  return out;
+};
+
+// 藥品圖片：自己拍的優先，沒有就用食藥署的官方圖
+const medImg = (m) => m?.photo || m?.imgUrl || '';
+const hideBrokenImg = (e) => { e.currentTarget.style.display = 'none'; };
+
+// 用藥名查食藥署外觀（藥品設定、匯入核對時用）
+const DrugLookPicker = ({ name, onPick, onClose }) => {
+  const [q, setQ] = useState(name || '');
+  const [st, setSt] = useState({ busy: true, res: [], msg: '' });
+  const run = async (text) => {
+    setSt({ busy: true, res: [], msg: '' });
+    const db = await loadDrugDB();
+    if (!db) { setSt({ busy: false, res: [], msg: '藥品外觀資料下載不到（要在伺服器模式、有網路時使用）' }); return; }
+    const res = drugSearch(db, text, 8);
+    setSt({ busy: false, res, msg: res.length ? '' : '找不到，換個寫法試試（中文品名、英文品名都可以）' });
+  };
+  useEffect(() => { run(name || ''); }, []); // eslint-disable-line
+  return (
+    <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-3 space-y-2">
+      <div className="flex gap-2">
+        <input value={q} onChange={(e) => setQ(e.target.value)} className="flex-1 min-w-0 border-2 border-gray-200 rounded-xl px-3 py-2" placeholder="藥名（中文或英文）" aria-label="查官方外觀的藥名" />
+        <button type="button" onClick={() => run(q)} className="px-3 rounded-xl bg-blue-600 text-white font-black">查</button>
+        <button type="button" onClick={onClose} className="px-3 rounded-xl bg-white text-gray-600 font-bold">關</button>
+      </div>
+      {st.busy && <div className="text-sm text-gray-600">查詢中…（第一次要下載食藥署藥品資料）</div>}
+      {st.msg && <div className="text-sm font-bold text-amber-700">{st.msg}</div>}
+      {st.res.map((c) => (
+        <button type="button" key={`${c.lic}${c.look}`} onClick={() => onPick(c)} className="w-full text-left flex gap-3 items-center bg-white rounded-xl p-2 border border-gray-200">
+          {c.img ? <img src={c.img} alt="" onError={hideBrokenImg} className="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0" /> : <div className="w-14 h-14 rounded-lg bg-slate-100 shrink-0" />}
+          <div className="min-w-0"><div className="font-black text-gray-900 leading-tight">{c.zh || c.en}</div><div className="text-xs text-gray-500">{c.en}</div><div className="text-sm text-gray-700">{c.look || '（沒有外觀描述）'}</div></div>
+        </button>
+      ))}
+      {st.res.length > 0 && <div className="text-xs text-gray-500">資料來源：食藥署藥品外觀資料集。請對照藥袋選正確的那一個（不同藥廠外觀會不一樣）。</div>}
+    </div>
+  );
+};
+
+// 本機辨識藥袋 → 是這次清單裡的哪一種藥（補藥時照藥袋用）
+const matchBagLocal = (text, meds, db) => {
+  if (!text) return null;
+  const rows = meds.map((m) => {
+    const off = db && m.licenseNo ? db.items.find((x) => x.lic === m.licenseNo) : null;
+    return [m.id, `${m.name} ${off?.zh || ''}`, `${off?.en || ''} ${m.ingredient || ''} ${/[a-z]/i.test(m.name) ? m.name : ''}`, '', ''];
+  });
+  const mini = buildDrugIndex(rows);
+  const lines = normalizeRxLines(text);
+  let best = null;
+  lines.forEach((l, i) => [l, `${l} ${lines[i + 1] || ''}`].forEach((span) => { const r = drugSearch(mini, span, 1)[0]; if (r && (!best || r.score > best.score)) best = r; }));
+  return best && best.score >= 0.5 ? meds.find((m) => m.id === best.lic) : null;
+};
+
 const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl = '' }) => {
   const [stage, setStage] = useState('pick');   // pick → working → review
-  const [useAI, setUseAI] = useState(false);   // 預設不用 AI：照片不離開手機
+  const [useAI, setUseAI] = useState(true);   // 本機＋食藥署資料辨識不出來時，才用 AI（伺服器模式）
   const [photo, setPhoto] = useState(null);
   const [progress, setProgress] = useState({ text: '', pct: 0 });
   const [drafts, setDrafts] = useState([]);
@@ -2109,15 +2334,18 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
   const [error, setError] = useState('');
   const [typed, setTyped] = useState('');
   const [zoom, setZoom] = useState(false);
+  const [lookFor, setLookFor] = useState(null);
   const sandbox = inSandboxPreview();
   const camRef = useRef(null);
   const albumRef = useRef(null);
   const existing = new Set(existingMeds.map((m) => normName(m.name)));
 
-  const handleFile = async (e) => {
+  const lastFile = useRef(null);
+  const handleFile = async (e, forceAI = false) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    lastFile.current = file;
     setError('');
     setStage('working');
     let prep;
@@ -2128,29 +2356,53 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     let mode = '';
     let note = '';
     let text = '';
-    if (useAI && serverMode) {
-      setProgress({ text: 'AI 正在讀處方箋…', pct: 0 });
+    let drafts = null;
+    const dbP = serverMode ? loadDrugDB() : Promise.resolve(null);
+    // 1) 先在手機上辨識文字，再比對食藥署藥品資料（照片不離開手機）
+    if (!forceAI) {
+      setProgress({ text: '本機辨識文字中…（第一次要下載辨識程式，會比較久）', pct: 0 });
+      try {
+        text = await runRxOCR(prep.gray, (p) => setProgress({ text: '本機辨識文字中…', pct: p }));
+        items = parseRxText(text);
+        mode = '本機辨識';
+      } catch (err) { note = err.sandbox ? err.message : `本機辨識失敗（${err.message}）`; }
+      if (items) {
+        setProgress({ text: '比對食藥署藥品資料…（第一次要下載）', pct: 1 });
+        const db = await dbP;
+        drafts = items.map(toRxDraft);
+        if (db) { drafts = fdaMatchDrafts(db, drafts, text); mode = '本機辨識＋食藥署藥品資料'; }
+        else if (serverMode) note = '食藥署藥品資料下載不到，只用本機辨識';
+      }
+    }
+    // 2) 本機辨識不出來（沒有任何一種藥對上食藥署資料）才用 AI
+    const localOk = drafts && drafts.some((d) => d.fdaOk);
+    if ((forceAI || (!localOk && useAI)) && serverMode) {
+      setProgress({ text: forceAI ? 'AI 辨識中…（辨識服務剛睡醒時要等 30～60 秒）' : '本機辨識不出來，改用 AI 辨識…（剛睡醒時要等 30～60 秒）', pct: 0 });
       try {
         const body = JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' });
         const r = parseUrl ? await fetch(parseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }) : await api('/api/prescription/parse', { method: 'POST', body });
         const j = await r.json();
-        if (r.ok && Array.isArray(j.medications)) { items = j.medications.map(fromAI); mode = 'AI 辨識'; text = (j.lines || []).join('\n') || j.rawText || ''; }
-        else note = j.error ? `AI 辨識無法使用（${j.error}），改用本機辨識` : 'AI 辨識無法使用，改用本機辨識';
-      } catch (err) { note = 'AI 辨識連不上，改用本機辨識'; }
+        if (r.ok && Array.isArray(j.medications) && j.medications.length) {
+          items = j.medications.map(fromAI);
+          mode = j.source === 'vision' ? '藥品辨識服務（AI）' : 'AI 辨識';
+          text = (j.lines || []).join('\n') || j.rawText || text;
+          const db = await dbP;
+          drafts = items.map(toRxDraft).map((d) => {
+            if (!db) return d;
+            const cands = drugSearch(db, `${d.name} ${d.nameEv && d.nameEv !== d.name ? d.nameEv : ''}`, 4);
+            if (strongPick(cands)) { const pt = fdaPatch(cands[0]); return { ...d, ...pt, name: d.name || pt.name, look: pt.look || d.look, fdaCands: cands, fdaScore: cands[0].score }; }
+            return { ...d, fdaCands: cands };
+          });
+          note = forceAI ? '' : '本機辨識不出來，已改用 AI 辨識';
+        } else if (!drafts) note = j.error ? `AI 辨識無法使用（${j.error}）` : 'AI 也辨識不出來';
+        else note = `${note ? note + '；' : ''}AI 辨識無法使用${j.error ? `（${j.error}）` : ''}，先用本機辨識的結果`;
+      } catch (err) { note = `${note ? note + '；' : ''}AI 辨識連不上`; }
     }
-    if (!items) {
-      setProgress({ text: '文字辨識中…（第一次要下載辨識程式，會比較久）', pct: 0 });
-      try {
-        text = await runRxOCR(prep.gray, (p) => setProgress({ text: '文字辨識中…', pct: p }));
-        items = parseRxText(text);
-        mode = '本機辨識';
-      } catch (err) {
-        setError(`${note ? note + '；' : ''}${err.message}`);
-        setStage('pick');
-        return;
-      }
+    if (!drafts) {
+      setError(note || '辨識不出來，請再拍一次，或改用下方「直接輸入藥袋上的文字」');
+      setStage('pick');
+      return;
     }
-    let drafts = items.map(toRxDraft);
     // AI 模式：再用本機文字辨識交叉比對，AI 抄的字在照片上找不到 → 很可能是 AI 幻覺
     if (mode === 'AI 辨識') {
       setProgress({ text: '用本機文字辨識交叉檢查…', pct: 0 });
@@ -2175,11 +2427,13 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
   };
 
   // 不拍照：直接輸入或貼上藥袋／處方箋上的文字，用同一套規則判讀
-  const parseTyped = () => {
+  const parseTyped = async () => {
     const items = parseRxText(typed);
     setError('');
     setPhoto(null);
-    setDrafts(items.map((d) => ({ ...toRxDraft(d), confirmed: true })));
+    const db = serverMode ? await loadDrugDB() : null;
+    const ds = items.map(toRxDraft);
+    setDrafts(db ? fdaMatchDrafts(db, ds, typed) : ds);
     setMeta({ mode: '輸入文字', text: typed, note: '', cands: [] });
     setStage('review');
   };
@@ -2197,6 +2451,10 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
       ...emptyMed(),
       name: d.name.trim(),
       dose: d.dose,
+      look: d.look || '',
+      imgUrl: d.imgUrl || '',
+      ingredient: d.ingredient || '',
+      licenseNo: d.licenseNo || '',
       slots: SLOTS.map((s) => s.key).filter((k) => d.slots.includes(k)),
       meal: d.meal,
       withWater: true,
@@ -2233,7 +2491,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
             </ul>
             {serverMode ? (
               <label className="flex items-center justify-between bg-gray-50 rounded-xl p-3 gap-3">
-                <span className="text-sm text-gray-700"><b>使用 AI 辨識</b>（較準確，但<b>照片會上傳到雲端</b>給 Google Gemini 處理；預設關閉，照片只在手機上辨識）</span>
+                <span className="text-sm text-gray-700"><b>本機辨識不出來時，自動改用 AI 辨識</b>（先在手機上辨識文字、比對食藥署藥品資料；對不上才把照片上傳給 AI。關掉就只用手機）</span>
                 <ToggleSwitch checked={useAI} onChange={() => setUseAI(!useAI)} />
               </label>
             ) : (
@@ -2274,6 +2532,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
                 <div className="font-black text-gray-800 text-base">{drafts.length ? `辨識到 ${drafts.length} 種藥，請逐項核對` : '沒有辨識到藥品'}</div>
                 <div className="text-gray-500">方式：{meta.mode}</div>
                 {meta.note && <div className="text-amber-700 font-bold">{meta.note}</div>}
+                {serverMode && lastFile.current && <button onClick={() => handleFile({ target: { files: [lastFile.current], value: '' } }, true)} className="mt-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-black text-sm">{/AI/.test(meta.mode) ? '用 AI 再辨識一次' : '辨識得不對？改用 AI 辨識（照片會上傳）'}</button>}
               </div>
             </div>
             {zoom && photo && <img src={photo} alt="處方箋照片放大" className="w-full rounded-xl border border-gray-200" onClick={() => setZoom(false)} />}
@@ -2291,6 +2550,26 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
                 </label>
                 <input className={`${input} font-black`} value={d.name} onChange={(e) => upd(d.key, { name: e.target.value, confirmed: false })} placeholder="藥名" aria-label="藥名" />
                 {d.nameEv && d.nameEv !== d.name && <div className="text-xs text-gray-500">照片原文：「{d.nameEv.slice(0, 60)}」</div>}
+                {d.fdaOk && (
+                  <div className="flex gap-3 items-center bg-emerald-50 border border-emerald-200 rounded-xl p-2">
+                    {d.imgUrl && <img src={d.imgUrl} alt={`${d.name}的官方圖片`} onError={hideBrokenImg} className="w-20 h-20 rounded-lg object-cover bg-white shrink-0" />}
+                    <div className="min-w-0"><div className="text-xs font-bold text-emerald-800">已對上食藥署資料{d.fdaEn ? `：${d.fdaEn}` : ''}</div><div className="text-sm font-bold text-gray-800">外觀：{d.look || '（資料沒有寫）'}</div><div className="text-xs text-gray-500">{d.licenseNo}</div></div>
+                  </div>
+                )}
+                {(d.fdaCands || []).filter((c) => !(d.fdaOk && c.lic === d.licenseNo && c.look === d.look)).length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs text-gray-500">{d.fdaOk ? '不是這個？其他可能：' : '食藥署資料裡最像的（點選帶入正確藥名和外觀）：'}</div>
+                    {(d.fdaCands || []).filter((c) => !(d.fdaOk && c.lic === d.licenseNo && c.look === d.look)).slice(0, 3).map((c) => (
+                      <button key={`${c.lic}${c.look}`} onClick={() => upd(d.key, { ...fdaPatch(c), confirmed: false })} className="w-full text-left flex gap-2 items-center bg-gray-50 rounded-lg p-1.5 border border-gray-200">
+                        {c.img ? <img src={c.img} alt="" onError={hideBrokenImg} className="w-10 h-10 rounded object-cover shrink-0" /> : <div className="w-10 h-10 rounded bg-slate-100 shrink-0" />}
+                        <div className="min-w-0"><div className="text-sm font-black text-gray-900 leading-tight">{c.zh || c.en}</div><div className="text-xs text-gray-600">{c.look}</div></div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {serverMode && (lookFor === d.key
+                  ? <DrugLookPicker name={d.name} onPick={(c) => { upd(d.key, { ...fdaPatch(c), confirmed: false }); setLookFor(null); }} onClose={() => setLookFor(null)} />
+                  : <button onClick={() => setLookFor(d.key)} className="text-sm font-bold text-blue-700">🔍 用藥名查食藥署的正確外觀</button>)}
                 {meta.cands?.filter((c) => c !== d.name).length > 0 && (
                   <div className="flex flex-wrap gap-1.5 items-center">
                     <span className="text-xs text-gray-500">藥名不對？點選：</span>
@@ -2314,12 +2593,15 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
                   ))}
                 </div>
                 {d.useEv && <div className="text-xs text-gray-500">用法原文：「{d.useEv.slice(0, 80)}」</div>}
+                <label className="block"><span className="text-xs font-bold text-gray-600">外觀</span><input className={input} value={d.look || ''} onChange={(e) => upd(d.key, { look: e.target.value, confirmed: false })} placeholder="例：白色圓形錠（對照藥袋上的藥品外觀）" aria-label="外觀" /></label>
+                <label className="block"><span className="text-xs font-bold text-gray-600">注意事項</span><textarea className={input} rows={2} value={d.notes || ''} onChange={(e) => upd(d.key, { notes: e.target.value, confirmed: false })} placeholder="例：起身動作放慢" aria-label="注意事項" /></label>
+                {d.indication && <div className="text-xs text-gray-500">用途：{d.indication}</div>}
                 {d.warns.length > 0 && (
                   <div className="text-xs text-amber-800 bg-amber-50 rounded-lg p-2 space-y-0.5">{d.warns.map((w) => <div key={w}>・{w}</div>)}</div>
                 )}
                 {d.include && (
                   <label className={`flex items-center gap-2 rounded-xl p-2.5 font-bold text-sm ${d.confirmed ? 'bg-green-50 text-green-800' : 'bg-gray-100 text-gray-700'}`}>
-                    <input type="checkbox" checked={d.confirmed} onChange={() => upd(d.key, { confirmed: !d.confirmed })} className="w-5 h-5" aria-label={`已核對 ${d.name}`} />我已對照藥袋，確認這一項正確
+                    <input type="checkbox" checked={d.confirmed} onChange={() => upd(d.key, { confirmed: !d.confirmed })} className="w-5 h-5" aria-label={`已核對 ${d.name}`} />我已對照藥袋，確認藥名、用法、外觀都正確
                   </label>
                 )}
               </div>
@@ -2355,8 +2637,8 @@ const makeMedPhoto = async (file) => {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.72);
 };
-const MedThumb = ({ med, size = 'w-12 h-12' }) => (med?.photo
-  ? <img src={med.photo} alt={`${med.name}的照片`} className={`${size} rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-200`} />
+const MedThumb = ({ med, size = 'w-12 h-12' }) => (medImg(med)
+  ? <img src={medImg(med)} onError={hideBrokenImg} alt={`${med.name}的照片`} className={`${size} rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-200`} />
   : <div className={`${size} rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center shrink-0`}><PillIcon className="w-1/2 h-1/2" /></div>);
 // camera：直接開相機；不加就是讓手機選「相機或相簿／檔案」（上傳圖片）
 const PhotoPick = ({ onPick, className, children, camera = false }) => (
@@ -2369,6 +2651,7 @@ const PhotoPick = ({ onPick, className, children, camera = false }) => (
 const MedEditor = ({ med, onSave, onClose }) => {
   const [m, setM] = useState(med);
   const [avoidText, setAvoidText] = useState((med.avoid || []).join('、'));
+  const [lookOpen, setLookOpen] = useState(false);
   const set = (k, v) => setM((p) => ({ ...p, [k]: v }));
   const toggleSlot = (k) => set('slots', m.slots.includes(k) ? m.slots.filter((x) => x !== k) : [...m.slots, k]);
   const save = () => {
@@ -2416,6 +2699,10 @@ const MedEditor = ({ med, onSave, onClose }) => {
           <label className="block"><span className="font-bold text-gray-700">最後一天（選填）</span><input type="date" className={input} value={m.endDate || ''} onChange={(e) => set('endDate', e.target.value)} /></label>
         </div>
         <label className="block"><span className="font-bold text-gray-700">外觀（選填）</span><input className={input} value={m.look || ''} onChange={(e) => set('look', e.target.value)} placeholder="例：白色圓形錠、刻字 AML 5" /></label>
+        {lookOpen
+          ? <DrugLookPicker name={m.name} onPick={(c) => { setM((p) => ({ ...p, look: c.look || p.look, imgUrl: c.img || '', licenseNo: c.lic || p.licenseNo })); setLookOpen(false); }} onClose={() => setLookOpen(false)} />
+          : <button type="button" onClick={() => setLookOpen(true)} className="text-sm font-bold text-blue-700">🔍 用藥名查食藥署的正確外觀和圖片</button>}
+        {m.imgUrl && !m.photo && <div className="text-xs text-gray-500">目前顯示食藥署的官方圖片；拍了自己的照片會優先顯示自己的。<button type="button" onClick={() => set('imgUrl', '')} className="ml-2 underline">不要官方圖片</button></div>}
         <div>
           <span className="font-bold text-gray-700">藥品照片（選填，補藥和長輩找藥時會顯示）</span>
           <div className="flex items-center gap-3 mt-1">
@@ -2463,6 +2750,7 @@ const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds, on
         <div className="text-lg font-black text-gray-900">{m.name}</div>
         <div className="font-bold text-gray-600 shrink-0">{m.dose}</div>
       </div>
+      {m.look && <div className="text-sm font-bold text-gray-700">外觀：{m.look}</div>}
       <MedTags med={m} />
       {m.notes && <div className="text-sm text-gray-700 mt-2">{m.notes}</div>}
       <div className="flex flex-wrap items-center gap-2 mt-2 text-sm">
@@ -2821,7 +3109,7 @@ const RefillSheet = ({ data, onClose }) => {
           <thead><tr className="text-left border-b-2 border-gray-800"><th className="py-1 pr-2 w-12">格號</th><th className="py-1 pr-2">什麼時候拿</th><th className="py-1">裡面放什麼</th></tr></thead>
           <tbody>
             {p.cells.map((c) => (
-              <tr key={c.no} className="border-b border-gray-200 align-top"><td className="py-1.5 pr-2 text-lg font-black">{c.no}</td><td className="py-1.5 pr-2">{cellWhen(c, p, data.settings) || c.label}</td><td className="py-1.5">{c.meds.map((x) => byId[x.id] && <div key={x.id} className="flex items-center gap-2 py-0.5">{byId[x.id].photo && <img src={byId[x.id].photo} alt="" className="w-8 h-8 rounded object-cover" />}<span><b>{byId[x.id].name}</b>{x.qty !== undefined ? ` ${fmtQty(x.qty)} 顆` : ''}{byId[x.id].look ? `（${byId[x.id].look}）` : ''}</span></div>)}</td></tr>
+              <tr key={c.no} className="border-b border-gray-200 align-top"><td className="py-1.5 pr-2 text-lg font-black">{c.no}</td><td className="py-1.5 pr-2">{cellWhen(c, p, data.settings) || c.label}</td><td className="py-1.5">{c.meds.map((x) => byId[x.id] && <div key={x.id} className="flex items-center gap-2 py-0.5">{medImg(byId[x.id]) && <img src={medImg(byId[x.id])} onError={hideBrokenImg} alt="" className="w-8 h-8 rounded object-cover" />}<span><b>{byId[x.id].name}</b>{x.qty !== undefined ? ` ${fmtQty(x.qty)} 顆` : ''}{byId[x.id].look ? `（${byId[x.id].look}）` : ''}</span></div>)}</td></tr>
             ))}
           </tbody>
         </table>
@@ -2879,17 +3167,27 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   // 照藥袋：AI 讀出藥名，跳到那一包
   const snapBag = async (file) => {
     if (!file) return;
-    setSnap({ busy: true, msg: '正在看這包藥…' });
+    const goTo = (hit, how) => { const i = hit ? steps.findIndex((x) => x.medId === hit.id) : -1; if (i >= 0) { setPlaceIdx(i); setSnap({ busy: false, msg: `這包是「${hit.name}」（${how}）` }); return true; } return false; };
+    setSnap({ busy: true, msg: '本機辨識中…' });
+    let prep;
+    try { prep = await prepareRxImage(file); } catch (e) { setSnap({ busy: false, msg: `${e.message}，請從下面點選` }); return; }
+    // 1) 先在手機上辨識文字，跟這次清單裡的藥比對
+    let text = '';
     try {
-      const prep = await prepareRxImage(file);
+      const dbP = serverMode ? loadDrugDB() : Promise.resolve(null);
+      text = await runRxOCR(prep.gray, (p) => setSnap({ busy: true, msg: `本機辨識中… ${Math.round(p * 100)}%` }));
+      if (goTo(matchBagLocal(text, inUse, await dbP), '本機辨識')) return;
+    } catch (e) {}
+    // 2) 認不出來才用 AI
+    if (!serverMode) { setSnap({ busy: false, msg: '看不出是哪一種藥，請從下面點選' }); return; }
+    setSnap({ busy: true, msg: '本機認不出來，改用 AI 辨識…' });
+    try {
       const r = await api('/api/prescription/parse', { method: 'POST', body: JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || '辨識失敗');
       const names = (j.medications || []).flatMap((x) => [x.name, x.nameZh, x.nameEn, x.drug, x.ingredient]).filter(Boolean);
-      const hit = matchBagMed(names, inUse);
-      const i = hit ? steps.findIndex((s) => s.medId === hit.id) : -1;
-      if (i >= 0) { setPlaceIdx(i); setSnap({ busy: false, msg: `這包是「${hit.name}」` }); }
-      else setSnap({ busy: false, msg: names.length ? `看到「${names.slice(0, 2).join('、')}」，但不在這次的清單裡，請從下面點選` : '看不出是哪一種藥，請從下面點選' });
+      if (goTo(matchBagMed(names, inUse) || matchBagLocal(names.join('\n'), inUse, drugDB), 'AI 辨識')) return;
+      setSnap({ busy: false, msg: names.length ? `看到「${names.slice(0, 2).join('、')}」，但不在這次的清單裡，請從下面點選` : '看不出是哪一種藥，請從下面點選' });
     } catch (e) { setSnap({ busy: false, msg: `${e.message}，請從下面點選` }); }
   };
 
@@ -2950,7 +3248,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             {meds.map((m) => (
               <div key={m.id} className={`rounded-2xl border-2 p-3 ${skip[m.id] ? 'border-gray-200 bg-gray-50 opacity-60' : ok[m.id] ? 'border-green-400 bg-green-50' : 'border-gray-200'}`}>
                 <div className="flex gap-3 items-start">
-                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-16 h-16" />{!m.photo && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
+                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-16 h-16" />{!medImg(m) && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
                   <div className="min-w-0">
                     <div className="text-lg font-black text-gray-900 leading-tight">{m.name} <span className="text-base font-bold text-gray-600">{m.dose}</span></div>
                     <div className="text-sm text-gray-700">{(m.slots || []).length ? `${slotsText(m.slots)}・${m.meal || ''}` : '需要時才吃'}{m.look ? `・外觀：${m.look}` : ''}</div>
@@ -3069,7 +3367,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <div className="rounded-2xl bg-blue-600 text-white p-4">
               <div className="text-sm opacity-90">第 {placeIdx + 1} 包{s.kind === 'packet' ? '（診所藥包）' : ''}</div>
               <div className="flex items-center gap-3">
-                {s.medId && byId[s.medId]?.photo && <img src={byId[s.medId].photo} alt={`${s.title}的照片`} className="w-20 h-20 rounded-xl object-cover border-2 border-white shrink-0" />}
+                {s.medId && medImg(byId[s.medId]) && <img src={medImg(byId[s.medId])} onError={hideBrokenImg} alt={`${s.title}的照片`} className="w-20 h-20 rounded-xl object-cover border-2 border-white shrink-0" />}
                 <div className="text-2xl font-black">{s.title} {s.medId && <span className="text-lg">{byId[s.medId]?.dose}</span>}</div>
               </div>
               {s.medId && byId[s.medId]?.look && <div className="mt-1 inline-block bg-white/20 rounded-lg px-2 py-0.5 text-lg font-bold">外觀：{byId[s.medId].look}</div>}
@@ -3166,7 +3464,7 @@ const MedTable = ({ data }) => {
                 {x.phase && <div className="flex items-center gap-2"><PhaseChip phase={x.phase} /><span className="font-black text-gray-800">{x.time}</span>{x.count > 1 && <span className="text-sm text-gray-500 font-bold">{cupWhere(x)}</span>}</div>}
                 {x.meds.map((m) => (
                   <div key={m.id} className="bg-white rounded-xl p-3">
-                    {m.photo && <img src={m.photo} alt={`${m.name}的照片`} className="w-16 h-16 rounded-xl object-cover border border-gray-200 mb-1.5" />}
+                    {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-16 h-16 rounded-xl object-cover border border-gray-200 mb-1.5" />}
                     <div className="flex justify-between items-baseline gap-2">
                       <span className="text-lg font-black text-gray-900">{m.name}</span>
                       <span className="font-bold text-gray-600 shrink-0">{m.dose}</span>
@@ -3279,7 +3577,7 @@ const newAssist = () => ({ sid: b64url(crypto.getRandomValues(new Uint8Array(16)
 const assistLink = (a) => `${window.location.origin}${window.location.pathname}#pro=${a.sid}.${a.key}`;
 const parseAssistHash = () => { const m = (window.location.hash || '').match(/^#pro(?:=([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{40,50}))?$/); return m ? { sid: m[1] || '', key: m[2] || '' } : null; };
 // 只傳設定需要的欄位
-const ASSIST_MED_FIELDS = ['name', 'dose', 'slots', 'meal', 'withWater', 'avoid', 'notes', 'look', 'licenseNo', 'insertUrl', 'ingredient', 'startDate', 'endDate'];
+const ASSIST_MED_FIELDS = ['name', 'dose', 'slots', 'meal', 'withWater', 'avoid', 'notes', 'look', 'imgUrl', 'licenseNo', 'insertUrl', 'ingredient', 'startDate', 'endDate'];
 const assistMed = (m) => Object.fromEntries(ASSIST_MED_FIELDS.filter((k) => m[k] !== undefined).map((k) => [k, m[k]]));
 const medKey = (m) => String(m.name || '').replace(/\s+/g, '').toLowerCase();
 // 新舊藥品比較：新增、改了、停用
@@ -4117,7 +4415,9 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
               <div key={m.id} className={`${card} ${medActive(m) ? '' : 'opacity-60'}`}>
                 <div className="flex justify-between items-start gap-3">
                   <div className="min-w-0">
+                    {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-16 h-16 rounded-xl object-cover border border-gray-200 mb-1.5" />}
                     <div className="text-lg font-black text-gray-900">{m.name} <span className="text-gray-500 font-bold text-base">{m.dose}</span></div>
+                    {m.look && <div className="text-sm font-bold text-gray-700">外觀：{m.look}</div>}
                     {(m.startDate || m.endDate) && (
                       <div className={`text-xs font-bold mt-0.5 ${medActive(m) ? 'text-blue-600' : 'text-gray-500'}`}>
                         {m.endDate && dateKey() > m.endDate ? '已吃完，停止提醒' : m.startDate && dateKey() < m.startDate ? `${m.startDate.slice(5).replace('-', '/')} 開始` : m.endDate ? `吃到 ${m.endDate.slice(5).replace('-', '/')}` : ''}
@@ -4202,6 +4502,22 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                 ))}
               </div>
               <p className="text-xs text-gray-500">只改看到的畫面，能做的事都一樣：都能補藥、調整藥品設定。</p>
+            </div>
+            <div className={`${card} space-y-3`}>
+              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BellIcon className="w-5 h-5" />長輩手機的提醒鈴聲</h2>
+              <div className="grid grid-cols-2 gap-2">
+                {[[1, '只響一次', '響一下、念一次'], [10, '連續響 10 秒', '比較不會錯過']].map(([k, l, d]) => {
+                  const on = (Number(data.settings.ringSec) === 1 ? 1 : 10) === k;
+                  return (
+                    <button key={k} onClick={() => setSetting('ringSec', k)} className={`rounded-xl p-3 text-left border-2 ${on ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                      <div className="font-black text-gray-900">{l}{on ? '（使用中）' : ''}</div>
+                      <div className="text-xs text-gray-600 mt-0.5">{d}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              <label className="flex items-center justify-between gap-3 text-sm text-gray-700"><span className="font-bold">還沒吃，每隔幾分鐘再提醒一輪</span><NumField min={2} value={data.settings.repeatMin} onCommit={(n) => setSetting('repeatMin', n)} className="w-20 border-2 border-gray-200 rounded-xl px-2 py-2 text-center" /></label>
+              <p className="text-xs text-gray-500">每一輪都照這裡的設定響；按「我吃了」或「等一下」就會停。長輩手機收到的推播通知也一樣。</p>
             </div>
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />專業人員協助</h2>
