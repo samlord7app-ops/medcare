@@ -3453,7 +3453,10 @@ const REFILL_BOX = [
   { k: 'rack', label: '直立式藥盒', sub: '藥袋整袋直立放' },
   { k: '7', label: '7 格藥盒', sub: '一天一格' },
   { k: '28', label: '28 格藥盒', sub: '7 天 × 早中晚睡前' },
+  { k: 'custom', label: '其他藥盒', sub: '照藥盒、填有幾格（例如 4 格）' },
 ];
+// 藥盒最多幾格（沒有藥盒、直立式不限）
+const boxCapacity = (o) => (o.box === '7' ? 7 : o.box === '28' ? 28 : o.box === 'custom' ? Math.max(1, Number(o.boxCells) || 0) : Infinity);
 // 不適合拆出來重新分的藥：回傳原因
 const bagReason = (m) => {
   const t = `${m.name || ''} ${m.dose || ''} ${m.notes || ''} ${m.look || ''}`;
@@ -3476,7 +3479,7 @@ const recommendRefill = (meds, o) => {
   const times = new Set(orals.flatMap((m) => m.slots || [])).size;
   let mode = 'split'; let why = '';
   if (o.box === 'rack') { mode = 'bag'; why = '直立式藥盒是整袋放，不用拆藥'; }
-  else if (o.box === '7' || o.box === '28') { mode = 'split'; why = '藥盒要把藥拿出來分格'; }
+  else if (o.box === '7' || o.box === '28' || o.box === 'custom') { mode = 'split'; why = '藥盒要把藥拿出來分格'; }
   else if (o.prepacked) { mode = 'bag'; why = '診所已經按時間分好藥包，不用拆，按時間排好就好'; }
   else if (o.confuse) { mode = 'split'; why = '長輩容易搞混：打開一格就是一次的量'; }
   else if (orals.length >= 5 && times >= 2) { mode = 'split'; why = `口服藥 ${orals.length} 種、一天 ${times} 次，重新分比較不會拿錯`; }
@@ -3495,7 +3498,8 @@ const buildRefillCells = (meds, per, o, settings) => {
   const split = meds.filter((m) => per[m.id] === 'split' && (m.slots || []).length);
   const bags = meds.filter((m) => !split.includes(m));
   const cells = []; let no = 0;
-  const unitDay = o.box === '7' || (o.box === 'none' && o.mixSlots);
+  // 一天一格、飯前飯後同一格，都要家屬自己勾才會合併（AI 不替家屬決定）
+  const unitDay = !!o.mixSlots && o.box !== '28' && o.box !== 'rack';
   if (split.length) {
     for (let day = 1; day <= o.days; day++) {
       if (unitDay) {
@@ -3505,7 +3509,7 @@ const buildRefillCells = (meds, per, o, settings) => {
       SLOTS.forEach((s) => {
         const inSlot = split.filter((m) => m.slots.includes(s.key));
         if (!inSlot.length) return;
-        if (o.mixPhase || o.box === '28' || o.prepacked) { cells.push({ no: ++no, kind: 'split', day, slot: s.key, phase: null, meds: inSlot.map((m) => ({ id: m.id, qty: parseDoseNum(m.dose) })) }); return; }
+        if (o.mixPhase || o.prepacked) { cells.push({ no: ++no, kind: 'split', day, slot: s.key, phase: null, meds: inSlot.map((m) => ({ id: m.id, qty: parseDoseNum(m.dose) })) }); return; }
         dosesForSlot({ meds: inSlot.map(noMedDates), settings }, s.key).forEach((x) => cells.push({ no: ++no, kind: 'split', day, slot: s.key, phase: x.phase, meds: x.meds.map((m) => ({ id: m.id, qty: parseDoseNum(m.dose) })) }));
       });
     }
@@ -3695,7 +3699,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const [skip, setSkip] = useState(draft?.skip || {});
   const [editing, setEditing] = useState(null);
   const [rxOpen, setRxOpen] = useState(false);
-  const [o, setO] = useState(() => draft?.o || ({ box: last?.box || 'none', confuse: !!last?.confuse, prepacked: false, mixPhase: !!last?.mixPhase, mixSlots: !!last?.mixSlots, days: last?.days || 7, startTomorrow: new Date().getHours() >= 15, moves: {} }));
+  const [o, setO] = useState(() => draft?.o || ({ box: last?.box || 'none', boxCells: last?.boxCells || 4, boxPhoto: last?.boxPhoto || '', confuse: !!last?.confuse, prepacked: false, mixPhase: !!last?.mixPhase, mixSlots: !!last?.mixSlots, days: last?.days || 7, startTomorrow: new Date().getHours() >= 15, moves: {} }));
   const [override, setOverride] = useState(() => draft?.override || ({ ...(last?.override || {}) }));
   const [placeIdx, setPlaceIdx] = useState(draft?.placeIdx || 0);
   const [placed, setPlaced] = useState(draft?.placed || {});
@@ -3727,8 +3731,12 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const rec = recommendRefill(inUse, o);
   // 不能重新分的藥（藥水、外用、需要時吃…）、直立式藥盒：一定留原袋；其他照家屬的選擇，沒選就照建議
   const lockedBag = (m) => o.box === 'rack' || !(m.slots || []).length || !!(bagReason(m) && !bagReason(m).prn);
-  const per = { ...rec.per };
+  // 每一種藥要家屬自己選「重新分」或「留原袋」（可以按「照 AI 建議」一次選好）；AI 只建議
+  const per = {};
   inUse.forEach((m) => { if (lockedBag(m)) per[m.id] = 'bag'; else if (override[m.id]) per[m.id] = override[m.id]; });
+  const unchosen = inUse.filter((m) => !per[m.id]);
+  const capBox = boxCapacity(o);
+
   const method = methodOf(per, inUse.map((m) => m.id));
   const cells = useMemo(() => buildRefillCells(inUse, per, o, data.settings), [JSON.stringify(inUse.map((m) => [m.id, m.slots, m.dose, m.meal])), JSON.stringify(per), JSON.stringify(o)]); // eslint-disable-line
   const steps = useMemo(() => buildPlaceSteps(cells, inUse, o.prepacked), [cells, o.prepacked]); // eslint-disable-line
@@ -3738,6 +3746,19 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const allOk = inUse.length > 0 && inUse.every((m) => ok[m.id]);
   const setOpt = (k, v) => setO((x) => ({ ...x, [k]: v }));
   const cap = o.box === '7' || o.box === '28' ? 7 : 28;
+  const tooMany = Number.isFinite(capBox) && cells.length > capBox;
+  // 格子不夠時，告訴家屬可以怎麼改
+  const fixTips = [];
+  if (tooMany) {
+    const sc = cells.filter((c) => c.kind === 'split');
+    const cnt = (f) => { const m = new Map(); sc.forEach((c) => { const k = f(c); m.set(k, (m.get(k) || 0) + 1); }); return Math.max(0, ...m.values()); };
+    if (!o.mixPhase && cnt((c) => `${c.day}|${c.slot}`) > 1) fixTips.push('勾「飯前、飯後的藥可以放同一格」（格子裡用小藥杯分開）');
+    if (!o.mixSlots && o.box !== '28' && new Set(sc.filter((c) => c.day === 1).map((c) => c.slot)).size > 1) fixTips.push('勾「早、中、晚的藥可以放同一格（一天一格）」');
+    if (anySplit && o.days > 1) fixTips.push(`把「這次準備幾天」減少（現在 ${o.days} 天）`);
+    if (anySplit) fixTips.push('把部分藥改成「留原袋」，不放進藥盒');
+    fixTips.push('換一個格子比較多的藥盒，或改選「沒有藥盒」用夾鏈袋、小杯分');
+  }
+  const methodReady = !unchosen.length && !tooMany && !(o.box === 'custom' && !(Number(o.boxCells) > 0));
   const splitQty = (id) => cells.filter((c) => c.kind === 'split').reduce((t, c) => t + (c.meds.find((x) => x.id === id)?.qty || 0), 0);
   const bagGroups = cells.filter((c) => c.kind === 'bag');
 
@@ -3782,7 +3803,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const finish = () => {
     const name = by.trim();
     if (name) lsSet('medcare-refill-by', name);
-    const plan = { at: new Date().toISOString(), by: name, method, override, box: o.box, days: o.days, start, until, mixPhase: o.mixPhase, mixSlots: o.mixSlots, confuse: o.confuse, prepacked: o.prepacked, per, cells };
+    const plan = { at: new Date().toISOString(), by: name, method, override, box: o.box, boxCells: o.boxCells || '', boxPhoto: o.box === 'custom' ? o.boxPhoto || '' : '', days: o.days, start, until, mixPhase: o.mixPhase, mixSlots: o.mixSlots, confuse: o.confuse, prepacked: o.prepacked, per, cells };
     const changed = [];
     update((d) => ({
       ...d,
@@ -3863,7 +3884,27 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             {head(2, '這次怎麼分藥？')}
             <div>
               <div className="font-black text-gray-800 mb-2">用什麼裝</div>
-              <div className="grid grid-cols-2 gap-2">{REFILL_BOX.map((b) => <React.Fragment key={b.k}>{choice(o.box === b.k, () => setO((x) => ({ ...x, box: b.k, days: Math.min(x.days, b.k === '7' || b.k === '28' ? 7 : 28) })), b.label, b.sub)}</React.Fragment>)}</div>
+              <div className="grid grid-cols-2 gap-2">{REFILL_BOX.map((b) => <React.Fragment key={b.k}>{choice(o.box === b.k, () => setO((x) => ({ ...x, box: b.k, boxCells: x.boxCells || 4, days: Math.min(x.days, b.k === '7' || b.k === '28' ? 7 : 28) })), b.label, b.sub)}</React.Fragment>)}</div>
+              {o.box === 'custom' && (
+                <div className="mt-3 rounded-2xl border-2 border-blue-200 bg-blue-50 p-3 space-y-3">
+                  <div className="font-black text-blue-900">照一下藥盒，數數看有幾格</div>
+                  <div className="flex items-center gap-3">
+                    {o.boxPhoto ? <MedThumb med={{ name: '藥盒', photo: o.boxPhoto }} size="w-24 h-24" /> : <div className="w-24 h-24 rounded-xl bg-white border-2 border-dashed border-blue-200 text-blue-300 flex items-center justify-center text-xs font-bold text-center shrink-0">還沒照</div>}
+                    <div className="flex-1 grid grid-cols-1 gap-2">
+                      <PhotoPick camera onPick={(url) => setOpt('boxPhoto', url)} className="text-center bg-white text-blue-700 font-black py-2.5 rounded-xl cursor-pointer border border-blue-200">📷 照藥盒</PhotoPick>
+                      <PhotoPick onPick={(url) => setOpt('boxPhoto', url)} className="text-center bg-white text-blue-700 font-black py-2.5 rounded-xl cursor-pointer border border-blue-200">🖼 上傳藥盒照片</PhotoPick>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-black text-gray-800">這個藥盒有</span>
+                    <button type="button" onClick={() => setOpt('boxCells', Math.max(1, (Number(o.boxCells) || 1) - 1))} className="w-11 h-11 rounded-xl bg-white border-2 border-blue-200 text-2xl font-black text-blue-700" aria-label="少一格">－</button>
+                    <input type="number" min="1" max="60" value={o.boxCells || ''} onChange={(e) => setOpt('boxCells', e.target.value === '' ? '' : Math.max(1, Math.min(60, Number(e.target.value))))} className="w-16 text-center text-2xl font-black border-2 border-blue-200 rounded-xl py-1" aria-label="藥盒格數" />
+                    <button type="button" onClick={() => setOpt('boxCells', Math.min(60, (Number(o.boxCells) || 0) + 1))} className="w-11 h-11 rounded-xl bg-white border-2 border-blue-200 text-2xl font-black text-blue-700" aria-label="多一格">＋</button>
+                    <span className="font-black text-gray-800">格</span>
+                  </div>
+                  <p className="text-xs text-blue-900">照片留著給補藥的人對照；格數請自己數（例如早、中、晚、睡前 4 格的藥盒就填 4）。</p>
+                </div>
+              )}
             </div>
             <div className="space-y-2">
               <div className="font-black text-gray-800">家屬的決定</div>
@@ -3871,8 +3912,9 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               {check('confuse', '長輩容易搞混，希望打開一格就是一次的量')}
               {check('mixPhase', '飯前、飯後的藥可以放同一格')}
               {o.box !== '28' && o.box !== 'rack' && check('mixSlots', '早、中、晚的藥可以放同一格（一天一格）')}
-              {o.box === '7' && !o.mixSlots && <div className="text-sm font-bold text-amber-700">7 格藥盒是一天一格，早、中、晚的藥會放在一起。不想混放的話，格子裡再放小夾鏈袋分開。</div>}
-              {o.box === '28' && !o.mixPhase && <div className="text-xs text-gray-600">28 格藥盒一個時段一格；同一餐有飯前、飯後的藥時，格子裡放小藥杯分開。</div>}
+              {o.box === '7' && !o.mixSlots && <div className="text-xs text-gray-600">7 格藥盒是一天一格：早、中、晚的藥要放同一格，請自己勾上面那一項（格子裡可以再放小夾鏈袋分開）。</div>}
+              {o.box === '28' && !o.mixPhase && <div className="text-xs text-gray-600">28 格藥盒一個時段一格：同一餐有飯前、飯後的藥時，要勾「飯前、飯後的藥可以放同一格」（格子裡放小藥杯分開），不然格子不夠。</div>}
+              <p className="text-xs text-gray-500">這些都要家屬自己決定，沒勾的就不會合併。</p>
             </div>
             <label className="block"><span className="font-black text-gray-800">這次準備幾天</span>
               <div className="flex items-center gap-3 mt-1">
@@ -3884,21 +3926,23 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <div className="flex gap-2 text-sm">{[[false, '今天開始吃'], [true, '明天開始吃']].map(([v, l]) => <button key={l} onClick={() => setOpt('startTomorrow', v)} className={`flex-1 py-2 rounded-xl font-bold ${o.startTomorrow === v ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-700'}`}>第 1 格：{l}</button>)}</div>
 
             <div className="rounded-2xl bg-blue-50 border-2 border-blue-200 p-4 space-y-2">
-              <div className="text-lg font-black text-blue-900">建議：{METHOD_TEXT[method]}</div>
-              <div className="text-sm text-blue-900">{rec.why}</div>
+              <div className="text-lg font-black text-blue-900">AI 建議：{METHOD_TEXT[methodOf(rec.per, inUse.map((m) => m.id))]}</div>
+              <div className="text-sm text-blue-900">{rec.why}。<b>建議僅供參考，每一種藥請自己選「重新分」或「留原袋」</b>（可以按「照 AI 建議」一次選好）。</div>
               <div className="grid grid-cols-3 gap-1.5">
-                {[['split', '全部重新分'], ['bag', '全部留原袋'], ['', '照建議']].map(([k, l]) => {
-                  const on = k ? inUse.filter((m) => !lockedBag(m)).every((m) => per[m.id] === k) && inUse.some((m) => !lockedBag(m)) : !Object.keys(override).length;
-                  return <button key={l} onClick={() => setOverride(k ? Object.fromEntries(inUse.filter((m) => !lockedBag(m)).map((m) => [m.id, k])) : {})} className={`py-2 rounded-xl text-sm font-black ${on ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 border-2 border-blue-200'}`}>{l}</button>;
+                {[['split', '全部重新分'], ['bag', '全部留原袋'], ['rec', '照 AI 建議']].map(([k, l]) => {
+                  const free = inUse.filter((m) => !lockedBag(m));
+                  const on = free.length > 0 && free.every((m) => per[m.id] === (k === 'rec' ? rec.per[m.id] || 'bag' : k));
+                  return <button key={l} onClick={() => setOverride(Object.fromEntries(free.map((m) => [m.id, k === 'rec' ? rec.per[m.id] || 'bag' : k])))} className={`py-2 rounded-xl text-sm font-black ${on ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 border-2 border-blue-200'}`}>{l}</button>;
                 })}
               </div>
+              {unchosen.length > 0 && <div className="text-sm font-black text-red-700">還有 {unchosen.length} 種藥沒選分法</div>}
               {inUse.some((m) => lockedBag(m)) && <div className="text-xs text-blue-900">藥水、外用、要冷藏、需要時吃的藥不能重新分，選「全部重新分」時還是留原袋。</div>}
               {inUse.map((m) => {
                 const b = bagReason(m);
                 const locked = lockedBag(m);
                 return (
                   <div key={m.id} className="flex items-center justify-between gap-2 bg-white rounded-xl p-2">
-                    <div className="min-w-0"><div className="font-bold text-gray-900 text-sm">{m.name}</div><div className="text-xs text-gray-500">{b ? b.why : per[m.id] === 'split' ? '重新分' : '留原袋'}</div></div>
+                    <div className="min-w-0"><div className="font-bold text-gray-900 text-sm">{m.name}</div><div className="text-xs text-gray-500">{b ? b.why : !per[m.id] ? `還沒選・AI 建議${rec.per[m.id] === 'split' ? '重新分' : '留原袋'}` : per[m.id] === 'split' ? '重新分' : '留原袋'}</div></div>
                     <div className="flex shrink-0 rounded-lg overflow-hidden border border-gray-200 text-xs font-black">
                       {[['split', '重新分'], ['bag', '留原袋']].map(([k, l]) => (
                         <button key={k} disabled={locked && k === 'split'} onClick={() => setOverride((x) => ({ ...x, [m.id]: k }))} className={`px-2 py-1.5 ${per[m.id] === k ? 'bg-blue-600 text-white' : locked && k === 'split' ? 'bg-gray-50 text-gray-300' : 'bg-white text-gray-600'}`}>{l}</button>
@@ -3908,7 +3952,15 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 );
               })}
             </div>
-            {nav(() => setStep('verify'), () => setStep('plan'), '下一步：看分格建議', false)}
+            {!unchosen.length && tooMany && (
+              <div className="rounded-2xl bg-red-50 border-2 border-red-300 p-4 space-y-1.5">
+                <div className="text-lg font-black text-red-800">這樣分需要 {cells.length} 格，你的藥盒只有 {capBox} 格，請修改分法</div>
+                <div className="text-sm font-bold text-red-900">可以試試：</div>
+                <ul className="list-disc pl-5 text-sm text-red-900 space-y-0.5">{fixTips.map((t) => <li key={t}>{t}</li>)}</ul>
+              </div>
+            )}
+            {!unchosen.length && !tooMany && Number.isFinite(capBox) && <div className="text-sm font-bold text-green-800 bg-green-50 rounded-xl px-3 py-2">需要 {cells.length} 格，藥盒有 {capBox} 格，放得下 ✓</div>}
+            {nav(() => setStep('verify'), () => setStep('plan'), unchosen.length ? `還有 ${unchosen.length} 種藥沒選分法` : tooMany ? '格子不夠，請先修改分法' : '下一步：看分格建議', !methodReady)}
           </div>
         )}
 
