@@ -1202,9 +1202,29 @@ const ExternalDrugLink = ({ big = false, drugName = '' }) => {
   );
 };
 
-const FDAQuerySystem = ({ big = false, preset }) => (
-  <ExternalDrugLink big={big} drugName={preset?.drug ? cleanDrugName(preset.drug) : ''} />
+// 大張的藥品圖片（點一下全螢幕放大）
+const BigMedImg = ({ med }) => (
+  <button type="button" onClick={() => openZoom(med)} className="relative mt-3 w-full rounded-2xl overflow-hidden border border-gray-200 bg-white cursor-zoom-in block" aria-label={`放大看${med.name}的外觀`}>
+    <img src={medImg(med)} onError={hideBrokenImg} alt={`${med.name}的照片`} className="w-full max-h-72 object-contain" />
+    <span className="absolute bottom-2 right-2 bg-black/60 text-white text-sm font-bold rounded-lg px-2 py-1 flex items-center gap-1"><SearchIcon className="w-4 h-4" />點我放大</span>
+  </button>
 );
+const FDAQuerySystem = ({ big = false, preset }) => {
+  const m = preset?.med;
+  return (
+    <div className="space-y-3">
+      {m && (
+        <div className="bg-white rounded-[1.5rem] p-4 shadow-sm border border-gray-100">
+          <div className="text-xl font-black text-gray-900 leading-snug">{m.name} <span className="text-base font-bold text-gray-500 whitespace-nowrap">{m.dose}</span></div>
+          {m.ingredient && <div className="text-sm text-gray-600">成分：{m.ingredient}</div>}
+          <div className="text-base font-bold text-gray-800 mt-0.5">外觀：{m.look || <span className="text-gray-400 font-normal">未填（到「藥品」按編輯，可以查食藥署的外觀）</span>}</div>
+          {medImg(m) && <BigMedImg med={m} />}
+        </div>
+      )}
+      <ExternalDrugLink big={big} drugName={preset?.drug ? cleanDrugName(preset.drug) : ''} />
+    </div>
+  );
+};
 
 // ---------- 藥品注意事項（高齡版詳細頁） ----------
 // ---------- 找我的藥（長輩版）：只在自己的藥裡找，用藥名、用途、外觀或時段 ----------
@@ -1230,17 +1250,18 @@ const FindMyMeds = ({ data, onOpen }) => {
       </div>
       {!list.length && <div className="text-2xl font-bold text-gray-500 text-center py-8">{meds.length ? '找不到，換個字試試看' : '還沒有設定藥品'}</div>}
       {list.map((m) => (
-        <button key={m.id} onClick={() => onOpen(m)} className="w-full text-left bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100 active:scale-[0.98] transition-all">
-          {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-24 h-24 rounded-2xl object-cover border border-gray-200 mb-2" />}
-          <div className="flex justify-between items-baseline gap-2">
-            <span className="text-2xl font-black text-gray-900">{m.name}</span>
-            <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
+        <div key={m.id} role="button" tabIndex={0} onClick={() => onOpen(m)} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(m); }} className="w-full text-left bg-white rounded-[1.5rem] p-4 shadow-sm border border-gray-100 active:scale-[0.98] transition-all cursor-pointer">
+          <div className="flex gap-3">
+            <MedThumb med={m} size="w-32 h-32" placeholder={false} />
+            <div className="min-w-0 flex-1">
+              <div className="text-2xl font-black text-gray-900 leading-tight">{m.name} <span className="text-xl font-bold text-gray-500 whitespace-nowrap">{m.dose}</span></div>
+              {m.look && <div className="text-lg font-bold text-gray-700 leading-snug mt-1">外觀：{m.look}</div>}
+              <div className="text-lg font-bold text-gray-500 leading-snug mt-0.5">{(m.slots || []).map((k) => slotOf(k).label).join('、')}{m.meal && m.meal !== '不限' ? `｜${m.meal}` : ''}</div>
+            </div>
           </div>
-          {m.look && <div className="text-xl font-bold text-gray-700 mt-1">外觀：{m.look}</div>}
-          <div className="text-lg font-bold text-gray-500 mt-1">{(m.slots || []).map((k) => slotOf(k).label).join('、')}{m.meal && m.meal !== '不限' ? `｜${m.meal}` : ''}</div>
           <MedTags med={m} big />
-          <div className="text-base text-blue-600 font-bold mt-2">點我看注意事項 ›</div>
-        </button>
+          <div className="text-base text-blue-600 font-bold mt-1.5">點我看注意事項 ›</div>
+        </div>
       ))}
     </div>
   );
@@ -1251,14 +1272,14 @@ const MedDetail = ({ med, data, onClose, onAsk, elder = false }) => (
     <div className="bg-white w-full max-w-lg rounded-t-[2rem] sm:rounded-[2rem] p-6 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
       <div className="flex justify-between items-start">
         <div>
-          {medImg(med) && <img src={medImg(med)} onError={hideBrokenImg} alt={`${med.name}的照片`} className="w-32 h-32 rounded-2xl object-cover border border-gray-200 mb-2" />}
           <div className="text-3xl font-black text-gray-900">{med.name}</div>
           <div className="text-xl text-gray-600 font-bold mt-1">{med.dose}｜{(med.slots || []).map((s) => `${slotOf(s).label} ${data.settings.slots[s]}`).join('、')}</div>
           {med.look && <div className="text-xl text-gray-800 font-bold mt-1">外觀：{med.look}</div>}
         </div>
-        <button onClick={onClose} className="p-2 rounded-xl bg-gray-100" aria-label="關閉"><XIcon className="w-7 h-7" /></button>
+        <button onClick={onClose} className="p-2 rounded-xl bg-gray-100 shrink-0" aria-label="關閉"><XIcon className="w-7 h-7" /></button>
       </div>
-      <h3 className="text-2xl font-black text-gray-800 mt-6 mb-3">注意事項</h3>
+      {medImg(med) && <BigMedImg med={med} />}
+      <h3 className="text-2xl font-black text-gray-800 mt-5 mb-3">注意事項</h3>
       <div className="space-y-3">
         {med.meal && med.meal !== '不限' && <div className="flex items-center gap-3 bg-gray-50 rounded-2xl p-4 text-xl font-bold text-gray-800"><ClockIcon className="w-8 h-8 text-gray-500" />{med.meal}服用</div>}
         {med.withWater && <div className="flex items-center gap-3 bg-blue-50 rounded-2xl p-4 text-xl font-bold text-blue-800"><WaterIcon className="w-8 h-8" />請配一杯溫開水吃</div>}
@@ -2896,15 +2917,81 @@ if (typeof window !== 'undefined') window.__medcareRx = { parseRxText, toRxDraft
 // 藥品照片：縮成 256px 小圖，跟其他資料一起加密（伺服器看不到）
 const makeMedPhoto = async (file) => {
   const img = await loadImg(await readAsDataURL(file));
-  const k = Math.min(1, 256 / Math.max(img.width, img.height));
+  const k = Math.min(1, 640 / Math.max(img.width, img.height));   // 夠清楚，點開放大才看得到刻字
   const c = document.createElement('canvas');
   c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.72);
+  return c.toDataURL('image/jpeg', 0.75);
 };
-const MedThumb = ({ med, size = 'w-12 h-12' }) => (medImg(med)
-  ? <img src={medImg(med)} onError={hideBrokenImg} alt={`${med.name}的照片`} className={`${size} rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-200`} />
-  : <div className={`${size} rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center shrink-0`}><PillIcon className="w-1/2 h-1/2" /></div>);
+// 藥品圖片：點一下全螢幕放大（zoom={false} 用在「點照片換照片」的地方）
+const MedThumb = ({ med, size = 'w-12 h-12', zoom = true, placeholder = true }) => {
+  const src = medImg(med);
+  if (!src) return placeholder ? <div className={`${size} rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center shrink-0`}><PillIcon className="w-1/2 h-1/2" /></div> : null;
+  const img = <img src={src} onError={hideBrokenImg} alt={`${med.name}的照片`} className={`${size} block rounded-xl object-cover bg-white shrink-0 border border-gray-200`} />;
+  if (!zoom) return img;
+  return (
+    <span role="button" tabIndex={0} aria-label={`放大看${med.name}的外觀`} onClick={(e) => { e.stopPropagation(); e.preventDefault(); openZoom(med); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); openZoom(med); } }} className="relative shrink-0 self-start cursor-zoom-in block">
+      {img}
+      <span className="absolute bottom-1 right-1 bg-black/55 text-white rounded-md p-0.5 pointer-events-none"><SearchIcon className="w-3.5 h-3.5" /></span>
+    </span>
+  );
+};
+// 全螢幕看藥品圖片：兩指撐開、按＋－、點兩下都可以放大
+const zoomBus = { open: null };
+const openZoom = (med) => zoomBus.open?.(med);
+const ZoomHost = () => {
+  const [m, setM] = useState(null);
+  const [k, setK] = useState(1);
+  const pinch = useRef(null);
+  const box = useRef(null);
+  const center = useRef({ x: 0.5, y: 0.5 });
+  // 放大縮小時保持畫面中心不跑掉
+  useEffect(() => {
+    const el = box.current; if (!el) return;
+    el.scrollLeft = center.current.x * el.scrollWidth - el.clientWidth / 2;
+    el.scrollTop = center.current.y * el.scrollHeight - el.clientHeight / 2;
+  }, [k]);
+  const zoomTo = (v) => {
+    const el = box.current;
+    if (el && el.scrollWidth) center.current = { x: (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth, y: (el.scrollTop + el.clientHeight / 2) / el.scrollHeight };
+    setK(Math.max(1, Math.min(6, v)));
+  };
+  useEffect(() => { zoomBus.open = (x) => { setK(1); setM(x); }; return () => { zoomBus.open = null; }; }, []);
+  useEffect(() => {
+    if (!m) return undefined;
+    const f = (e) => { if (e.key === 'Escape') setM(null); };
+    window.addEventListener('keydown', f);
+    return () => window.removeEventListener('keydown', f);
+  }, [m]);
+  if (!m) return null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const btn = 'w-12 h-12 rounded-xl bg-white/15 text-white text-2xl font-black flex items-center justify-center shrink-0';
+  return (
+    <div role="dialog" aria-label={`${m.name}的照片`} className="fixed inset-0 z-[90] flex flex-col" style={{ background: '#000' }}>
+      <div className="flex items-center gap-2 p-3">
+        <div className="flex-1 min-w-0 text-white font-black text-lg leading-tight">{m.name}</div>
+        <button onClick={() => zoomTo(k / 1.5)} className={btn} aria-label="縮小">－</button>
+        <button onClick={() => zoomTo(k * 1.5)} className={btn} aria-label="放大">＋</button>
+        <button onClick={() => setM(null)} className={btn} aria-label="關閉"><XIcon className="w-7 h-7" /></button>
+      </div>
+      <div
+        ref={box}
+        className="flex-1 overflow-auto"
+        style={{ touchAction: 'pan-x pan-y' }}
+        onDoubleClick={() => zoomTo(k > 1 ? 1 : 2.5)}
+        onTouchStart={(e) => { if (e.touches.length === 2) pinch.current = { d: dist(e.touches), k }; }}
+        onTouchMove={(e) => { if (e.touches.length === 2 && pinch.current) zoomTo(pinch.current.k * (dist(e.touches) / pinch.current.d)); }}
+        onTouchEnd={(e) => { if (e.touches.length < 2) pinch.current = null; }}
+      >
+        <div style={{ width: `${k * 100}%`, minHeight: '100%' }} className="flex items-center justify-center">
+          <img src={medImg(m)} alt={`${m.name}的照片`} draggable={false} className="w-full h-auto select-none bg-white" />
+        </div>
+      </div>
+      {m.look && <div className="px-4 py-3 text-white text-xl font-bold bg-white/10">外觀：{m.look}</div>}
+      <div className="text-center text-white/60 text-sm py-2">兩指撐開或按＋放大，點兩下可以切換大小</div>
+    </div>
+  );
+};
 // camera：直接開相機；不加就是讓手機選「相機或相簿／檔案」（上傳圖片）
 const PhotoPick = ({ onPick, className, children, camera = false }) => (
   <label className={className}>
@@ -3010,14 +3097,19 @@ const SlotMedsDialog = ({ slotKey, data, onClose, onEdit, onRefill, onGoMeds, on
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   const medCard = (m, cls) => (
-    <div key={m.id} className={`rounded-2xl p-4 border-2 ${cls}`}>
-      <div className="flex items-baseline justify-between gap-2">
-        <div className="text-lg font-black text-gray-900">{m.name}</div>
-        <div className="font-bold text-gray-600 shrink-0">{m.dose}</div>
+    <div key={m.id} className={`rounded-2xl p-3 border-2 ${cls}`}>
+      <div className="flex gap-3">
+        <MedThumb med={m} size="w-24 h-24" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="text-lg font-black text-gray-900 leading-snug">{m.name}</div>
+            <div className="font-bold text-gray-600 shrink-0">{m.dose}</div>
+          </div>
+          {m.look && <div className="text-sm font-bold text-gray-700 leading-snug">外觀：{m.look}</div>}
+          <div className="-mt-1"><MedTags med={m} /></div>
+        </div>
       </div>
-      {m.look && <div className="text-sm font-bold text-gray-700">外觀：{m.look}</div>}
-      <MedTags med={m} />
-      {m.notes && <div className="text-sm text-gray-700 mt-2">{m.notes}</div>}
+      {m.notes && <div className="text-sm text-gray-700 mt-1.5 leading-snug">{m.notes}</div>}
       <div className="flex flex-wrap items-center gap-2 mt-2 text-sm">
         {hasStock(m)
           ? <span className="font-bold text-gray-700">剩 {fmtQty(m.stock)} 顆{medPerDay(m) ? `（約 ${stockDaysLeft(m)} 天份）` : ''}</span>
@@ -3329,7 +3421,7 @@ const CellMedRows = ({ c, byId, big = false, extra }) => (
       if (!m) return null;
       return (
         <div key={x.id} className="flex items-center gap-3 bg-white rounded-xl p-2 border border-gray-100">
-          <MedThumb med={m} size={big ? 'w-14 h-14' : 'w-10 h-10'} />
+          <MedThumb med={m} size={big ? 'w-20 h-20' : 'w-16 h-16'} />
           <div className="flex-1 min-w-0">
             <div className={`${big ? 'text-lg' : 'text-base'} font-black text-gray-900 leading-tight`}>{m.name}</div>
             <div className="text-sm text-gray-600">{x.qty !== undefined ? <b className="text-blue-700">放 {fmtQty(x.qty)} 顆</b> : <span>{(m.slots || []).length ? `${slotsText(m.slots)}吃 ${m.dose || ''}` : '需要時吃'}</span>}</div>
@@ -3522,7 +3614,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             {meds.map((m) => (
               <div key={m.id} className={`rounded-2xl border-2 p-3 ${skip[m.id] ? 'border-gray-200 bg-gray-50 opacity-60' : ok[m.id] ? 'border-green-400 bg-green-50' : 'border-gray-200'}`}>
                 <div className="flex gap-3 items-start">
-                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-16 h-16" />{!medImg(m) && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
+                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-20 h-20" zoom={false} />{!medImg(m) && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
                   <div className="min-w-0">
                     <div className="text-lg font-black text-gray-900 leading-tight">{m.name} <span className="text-base font-bold text-gray-600">{m.dose}</span></div>
                     <div className="text-sm text-gray-700">{(m.slots || []).length ? `${slotsText(m.slots)}・${m.meal || ''}` : '需要時才吃'}{m.look ? `・外觀：${m.look}` : ''}</div>
@@ -3674,7 +3766,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               const q = splitQty(m.id);
               return (
                 <div key={m.id} className="flex items-center justify-between gap-2 border-b border-gray-100 pb-2">
-                  <MedThumb med={m} size="w-10 h-10" />
+                  <MedThumb med={m} size="w-16 h-16" />
                   <div className="min-w-0 flex-1"><div className="font-black text-gray-900">{m.name}</div>{m.look && <div className="text-xs font-bold text-gray-700">外觀：{m.look}</div>}<div className="text-xs text-gray-500">原本記錄 {hasStock(m) ? `${fmtQty(m.stock)} 顆` : '—'}{q ? `・這次分進格子 ${fmtQty(q)} 顆` : ''}</div></div>
                   <input type="number" min="0" step="0.5" inputMode="decimal" value={stockIn[m.id] ?? ''} placeholder={hasStock(m) ? fmtQty(m.stock) : '顆數'} onChange={(e) => setStockIn((x) => ({ ...x, [m.id]: e.target.value }))} className="w-24 border-2 border-gray-200 rounded-xl px-2 py-2 text-right" aria-label={`${m.name} 總共幾顆`} />
                 </div>
@@ -4288,7 +4380,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const [medsView, setMedsView] = useState(() => (lsGet('medcare-view') === 'simple' ? 'table' : 'list'));
   const [refillOpen, setRefillOpen] = useState(false);
   const [refillSheet, setRefillSheet] = useState(false);   // 藥品頁：用藥表／藥品設定
-  const askMed = (m) => { setAskPreset({ drug: m.name, t: Date.now() }); setSlotView(null); setFamDetail(null); setSearchView('fda'); setTab('search'); window.scrollTo(0, 0); };
+  const askMed = (m) => { setAskPreset({ drug: m.name, med: m, t: Date.now() }); setSlotView(null); setFamDetail(null); setSearchView('fda'); setTab('search'); window.scrollTo(0, 0); };
   const [searchView, setSearchView] = useState('find');
   const [assistOpen, setAssistOpen] = useState(() => { if (lsGet('open-assist') === '1') { lsSet('open-assist', ''); return true; } return false; });   // 查詢頁：找我的藥／查仿單、問用藥問題
   const [famDetail, setFamDetail] = useState(null);
@@ -4686,34 +4778,36 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
               </div>
             )}
             {data.meds.map((m) => (
-              <div key={m.id} className={`${card} ${medActive(m) ? '' : 'opacity-60'}`}>
-                <div className="flex justify-between items-start gap-3">
-                  <div className="min-w-0">
-                    {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-16 h-16 rounded-xl object-cover border border-gray-200 mb-1.5" />}
-                    <div className="text-lg font-black text-gray-900">{m.name} <span className="text-gray-500 font-bold text-base">{m.dose}</span></div>
-                    {m.look && <div className="text-sm font-bold text-gray-700">外觀：{m.look}</div>}
-                    {(m.startDate || m.endDate) && (
-                      <div className={`text-xs font-bold mt-0.5 ${medActive(m) ? 'text-blue-600' : 'text-gray-500'}`}>
-                        {m.endDate && dateKey() > m.endDate ? '已吃完，停止提醒' : m.startDate && dateKey() < m.startDate ? `${m.startDate.slice(5).replace('-', '/')} 開始` : m.endDate ? `吃到 ${m.endDate.slice(5).replace('-', '/')}` : ''}
-                      </div>
-                    )}
-                    <div className="flex gap-1.5 mt-1">{m.slots.map((s) => <span key={s} className={`text-xs font-bold text-white px-2 py-0.5 rounded ${slotOf(s).solid}`}>{slotOf(s).label}</span>)}</div>
-                    <MedTags med={m} />
-                    {m.notes && <div className="text-sm text-gray-600 mt-2">{m.notes}</div>}
-                    {m.licenseNo && <div className="text-xs text-gray-400 mt-1">{m.licenseNo}</div>}
-                    <div className="flex flex-wrap items-center gap-2 mt-2 text-sm">
-                      {hasStock(m)
-                        ? <span className={`font-bold ${refillItems.some((r) => r.medId === m.id && r.type === 'stock') ? 'text-red-600' : 'text-gray-700'}`}>剩 {fmtQty(m.stock)} 顆{medPerDay(m) ? `（約 ${stockDaysLeft(m)} 天份）` : ''}</span>
-                        : <span className="text-gray-400">未記錄數量</span>}
-                      {m.nextPickup && <span className="text-gray-600">下次領藥 {mdText(m.nextPickup)}</span>}
-                      <button onClick={() => setRefilling(m)} className="px-2.5 py-1 rounded-lg bg-yellow-100 text-yellow-900 font-bold">補藥</button>
-                      <button onClick={() => askMed(m)} className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold flex items-center gap-1"><SearchIcon className="w-4 h-4" />查詢</button>
+              <div key={m.id} className={`bg-white rounded-[1.5rem] p-3.5 shadow-sm border border-gray-100 ${medActive(m) ? '' : 'opacity-60'}`}>
+                <div className="flex gap-3">
+                  <MedThumb med={m} size="w-28 h-28" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start gap-1.5">
+                      <div className="flex-1 min-w-0 text-lg font-black text-gray-900 leading-snug">{m.name} <span className="text-gray-500 font-bold text-base whitespace-nowrap">{m.dose}</span></div>
+                      <button onClick={() => setEditing(m)} className="p-1.5 rounded-lg bg-gray-100 text-gray-600 shrink-0" aria-label="編輯"><EditIcon className="w-5 h-5" /></button>
+                      <button onClick={() => delMed(m.id)} className="p-1.5 rounded-lg bg-red-50 text-red-600 shrink-0" aria-label="刪除"><TrashIcon className="w-5 h-5" /></button>
                     </div>
+                    {m.look && <div className="text-sm font-bold text-gray-700 leading-snug mt-0.5">外觀：{m.look}</div>}
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {m.slots.map((s) => <span key={s} className={`text-xs font-bold text-white px-2 py-0.5 rounded ${slotOf(s).solid}`}>{slotOf(s).label}</span>)}
+                      {(m.startDate || m.endDate) && (
+                        <span className={`text-xs font-bold ${medActive(m) ? 'text-blue-600' : 'text-gray-500'}`}>
+                          {m.endDate && dateKey() > m.endDate ? '已吃完，停止提醒' : m.startDate && dateKey() < m.startDate ? `${m.startDate.slice(5).replace('-', '/')} 開始` : m.endDate ? `吃到 ${m.endDate.slice(5).replace('-', '/')}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="-mt-1"><MedTags med={m} /></div>
                   </div>
-                  <div className="flex gap-2 shrink-0">
-                    <button onClick={() => setEditing(m)} className="p-2 rounded-xl bg-gray-100 text-gray-600" aria-label="編輯"><EditIcon className="w-5 h-5" /></button>
-                    <button onClick={() => delMed(m.id)} className="p-2 rounded-xl bg-red-50 text-red-600" aria-label="刪除"><TrashIcon className="w-5 h-5" /></button>
-                  </div>
+                </div>
+                {m.notes && <div className="text-sm text-gray-600 mt-1.5 leading-snug">{m.notes}</div>}
+                <div className="flex flex-wrap items-center gap-2 mt-2 text-sm">
+                  {hasStock(m)
+                    ? <span className={`font-bold ${refillItems.some((r) => r.medId === m.id && r.type === 'stock') ? 'text-red-600' : 'text-gray-700'}`}>剩 {fmtQty(m.stock)} 顆{medPerDay(m) ? `（約 ${stockDaysLeft(m)} 天份）` : ''}</span>
+                    : <span className="text-gray-400">未記錄數量</span>}
+                  {m.nextPickup && <span className="text-gray-600">下次領藥 {mdText(m.nextPickup)}</span>}
+                  <span className="flex-1" />
+                  <button onClick={() => setRefilling(m)} className="px-2.5 py-1 rounded-lg bg-yellow-100 text-yellow-900 font-bold">補藥</button>
+                  <button onClick={() => askMed(m)} className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold flex items-center gap-1"><SearchIcon className="w-4 h-4" />查詢</button>
                 </div>
               </div>
             ))}
@@ -5095,16 +5189,17 @@ export default function App() {
     try { window.history.replaceState(null, '', m === 'family' ? '#family' : '#elder'); } catch (e) {}
   };
 
-  if (proHash) return <ProApp assist={proHash} />;
+  if (proHash) return <><ProApp assist={proHash} /><ZoomHost /></>;
   if (syncMode === 'needkey') return <KeyGate />;
   if (syncMode === 'needpass' || syncMode === 'setpass') return <PassGate mode={syncMode} unlock={unlock} />;
-  if (proHash) return <ProApp assist={proHash} />;
+  if (proHash) return <><ProApp assist={proHash} /><ZoomHost /></>;
   if (welcome) return <WelcomeChooser onPick={pickStart} />;
   if (mode === 'family' && authed) {
-    return <FamilyApp data={data} update={update} serverMode={serverMode} onExit={() => { setAuthed(false); go('elder'); }} />;
+    return <><FamilyApp data={data} update={update} serverMode={serverMode} onExit={() => { setAuthed(false); go('elder'); }} /><ZoomHost /></>;
   }
   return (
     <>
+      <ZoomHost />
       {mode === 'elder' && <ElderApp data={data} update={update} dataRef={dataRef} serverMode={serverMode} onOpenFamily={() => setShowAuth(true)} />}
       {mode === 'family' && !authed && <div className="min-h-screen bg-slate-900" />}
       {showAuth && (
