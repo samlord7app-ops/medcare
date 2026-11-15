@@ -38,7 +38,8 @@ const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = process.env.MEDCARE_DATA_DIR || path.join(ROOT, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const drugdb = require('./drugdb');   // 食藥署藥品外觀資料（公開資料，給手機本機比對藥名、外觀）
+const drugdb = require('./drugdb');
+const googleocr = require('./googleocr');   // Google 雲端硬碟文字辨識（授權一次後全自動）   // 食藥署藥品外觀資料（公開資料，給手機本機比對藥名、外觀）
 const storage = require('./storage');   // 選配：Upstash 雲端備份（Render 免費版用）
 const readJSON = (f, def) => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); } catch (e) { return def; } };
 const writeJSON = (f, obj) => {
@@ -872,6 +873,26 @@ async function parseRx(imageB64, mime) {
   throw err || new Error('伺服器沒有設定藥品辨識服務');
 }
 
+// ---------- Google 雲端辨識：照片 → 文字（每個家庭每天最多 60 張；授權失效時用 LINE 通知管理者，一天一次） ----------
+const ocrDaily = new Map();
+let ocrExpiredLineDay = '';
+async function googleOcr(key, imageB64, mime) {
+  const day = dateKey();
+  const k = `${day}|${key}`;
+  const n = (ocrDaily.get(k) || 0) + 1;
+  if (n > 60) throw Object.assign(new Error('今天拍照辨識的次數太多了，明天再試'), { status: 429 });
+  ocrDaily.set(k, n);
+  if (ocrDaily.size > 5000) for (const kk of ocrDaily.keys()) if (!kk.startsWith(day)) ocrDaily.delete(kk);
+  try { return await googleocr.recognize(imageB64, mime); }
+  catch (e) {
+    if (e.expired && ocrExpiredLineDay !== day && cfg.lineToken && fileCfg.adminLineUsers.length) {
+      ocrExpiredLineDay = day;
+      try { await Promise.all(fileCfg.adminLineUsers.map((to) => lineCall('/v2/bot/message/push', { to, messages: [lineText(`【Google 雲端辨識授權失效】\n拍照辨識暫時改用手機本機辨識。\n請到這裡重新授權：${cfg.publicUrl || ''}/api/google/auth?admin=（管理密碼）`)] }))); } catch (err) {}
+    }
+    throw e;
+  }
+}
+
 // ---------- 專業人員協助設定：一次性暫存（只存在記憶體，內容是手機加密過的，伺服器解不開） ----------
 // 個案開代碼 → 10 分鐘內要被掃；被掃到後延長到 60 分鐘讓專業人員設定；傳回的設定被個案取走就刪除
 const ASSIST_SCAN_MS = 10 * 60000;
@@ -914,6 +935,15 @@ async function handleAssistPublic(req, res, sid, sub) {
     a.expires = Date.now() + ASSIST_SCAN_MS;   // 個案 10 分鐘內要取走
     await assistPut(sid, a);
     return send(res, 200, { ok: true });
+  }
+  if (sub === '/ocr') {
+    if (!googleocr.ready()) return send(res, 503, { error: '伺服器還沒設定 Google 雲端辨識' });
+    if (++a.parses > 20) return send(res, 429, { error: '這次協助照太多張了' });
+    await assistPut(sid, a);
+    const body = await readJsonBody(req);
+    if (!body.image) return send(res, 400, { error: '沒有照片' });
+    try { return send(res, 200, { text: await googleOcr(`assist:${sid}`, body.image, body.mime || 'image/jpeg'), source: 'google' }); }
+    catch (e) { return send(res, e.status || 502, { error: e.message }); }
   }
   if (sub === '/parse') {
     if (!cfg.visionUrl && !cfg.geminiKey) return send(res, 503, { error: '伺服器沒有設定藥品辨識服務' });
@@ -1003,6 +1033,11 @@ function deleteElder(T) {
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+// 給人看的簡單頁面（Google 授權流程用）；title 由程式寫死，body 由呼叫端先處理過特殊字元
+const sendHtml = (res, code, title, body) => {
+  res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>用藥小幫手</title><body style="font-family:system-ui,'Noto Sans TC',sans-serif;max-width:560px;margin:40px auto;padding:0 16px;line-height:1.6;color:#1e293b;background:#f8fafc"><h1 style="font-size:24px">${title}</h1><p style="font-size:18px">${body}</p></body>`);
+};
 const readBody = (req) => new Promise((resolve) => {
   const chunks = [];
   let size = 0;
@@ -1232,7 +1267,25 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, res, p);
     // 專業人員協助設定：專業人員的手機沒有存取碼，靠一次性的協助代碼（sid）
     const am = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})(\/[a-z]+)?$/);
-    if (am && (am[2] === '/status' || am[2] === '/payload' || am[2] === '/parse')) return await handleAssistPublic(req, res, am[1], am[2]);
+    if (am && (am[2] === '/status' || am[2] === '/payload' || am[2] === '/parse' || am[2] === '/ocr')) return await handleAssistPublic(req, res, am[1], am[2]);
+    // Google 雲端辨識授權（只有管理者用：網址要帶管理密碼）
+    if (p === '/api/google/auth' && req.method === 'GET') {
+      const q = new URL(req.url, 'http://x').searchParams;
+      if (!safeEq(q.get('admin'), cfg.adminKey)) return sendHtml(res, 401, '管理密碼不對', '請用管理頁的網址（Logs 裡「管理頁」那一行的 admin= 後面就是管理密碼）。');
+      if (!googleocr.cfgOk()) return sendHtml(res, 400, '還沒設定 Google 用戶端', '請先在 Render 的 Environment 加上 GOOGLE_CLIENT_ID 和 GOOGLE_CLIENT_SECRET，部署完成後再打開這一頁。');
+      res.writeHead(302, { Location: googleocr.authUrl(baseUrl(req)) }); return res.end();
+    }
+    if (p === '/api/google/callback' && req.method === 'GET') {
+      const q = new URL(req.url, 'http://x').searchParams;
+      if (q.get('error')) return sendHtml(res, 400, '沒有完成授權', `Google 回覆：${String(q.get('error')).slice(0, 80)}。請回到上一步重新按一次。`);
+      try {
+        const rt = await googleocr.callback(baseUrl(req), q.get('code') || '', q.get('state') || '');
+        const saved = storage.enabled;
+        return sendHtml(res, 200, '✅ Google 雲端辨識授權完成', saved
+          ? '已經自動儲存，現在拍處方箋就會用 Google 辨識。這一頁可以關掉了。'
+          : `請把下面這串授權碼貼到 Render 的 Environment，名稱 GOOGLE_REFRESH_TOKEN，存檔後重新部署：<br><code style="word-break:break-all;background:#f1f5f9;padding:8px;display:block;border-radius:8px">${rt.replace(/[<>&"]/g, '')}</code>`);
+      } catch (e) { return sendHtml(res, 400, '授權沒有成功', String(e.message).replace(/[<>&]/g, '')); }
+    }
     if (p === '/api/drugdb' && req.method === 'GET') return await drugdb.handle(req, res);
 
     const T = byKey.get(String(req.headers['x-medcare-key'] || url.searchParams.get('key') || ''));
@@ -1272,7 +1325,9 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/push/subscribe' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (!body.subscription?.endpoint || !['elder', 'family'].includes(body.role)) return send(res, 400, { error: 'bad request' });
-      T.subs = [...T.subs.filter((s) => s.subscription.endpoint !== body.subscription.endpoint), { role: body.role, subscription: body.subscription, device: String(body.device || '').slice(0, 160), at: new Date().toISOString() }];
+      // 長輩只留「最後打開的那一個」：同一支手機的瀏覽器分頁和加到主畫面的 App 是兩個訂閱，不然每次提醒都會跳兩則
+      const keep = T.subs.filter((s) => s.subscription.endpoint !== body.subscription.endpoint && !(body.role === 'elder' && s.role === 'elder'));
+      T.subs = [...keep, { role: body.role, subscription: body.subscription, device: String(body.device || '').slice(0, 160), at: new Date().toISOString() }];
       writeJSON(subsFile(T.meta.id), T.subs);
       return send(res, 200, { ok: true });
     }
@@ -1312,6 +1367,14 @@ const server = http.createServer(async (req, res) => {
       await assistDel(ag[1]);
       return send(res, 200, { payload: a.payload });
     }
+    if (p === '/api/ocr/status' && req.method === 'GET') return send(res, 200, { google: googleocr.ready() });
+    if (p === '/api/ocr' && req.method === 'POST') {
+      if (!googleocr.ready()) return send(res, 503, { error: '伺服器還沒設定 Google 雲端辨識' });
+      const body = await readJsonBody(req);
+      if (!body.image) return send(res, 400, { error: '沒有照片' });
+      try { return send(res, 200, { text: await googleOcr(T.meta.id, body.image, body.mime || 'image/jpeg'), source: 'google' }); }
+      catch (e) { console.warn('Google 雲端辨識失敗', e.message); return send(res, e.status || 502, { error: e.message }); }
+    }
     if (p === '/api/prescription/parse' && req.method === 'POST') {
       if (!cfg.visionUrl && !cfg.geminiKey) return send(res, 503, { error: '伺服器沒有設定藥品辨識服務' });
       const body = await readJsonBody(req);
@@ -1331,6 +1394,7 @@ const server = http.createServer(async (req, res) => {
         publicUrl: cfg.publicUrl,
         e2e: !!T.store.data?.enc,
         drugdb: drugdb.status(),
+        googleOcr: googleocr.status(),
         push: { enabled: !!webpush, elder: T.subs.filter((s) => s.role === 'elder').length, family: T.subs.filter((s) => s.role === 'family').length },
         line: { enabled: !!(cfg.lineToken && cfg.lineSecret), elder: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'elder').length, family: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'family').length },
       });
@@ -1343,6 +1407,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 drugdb.init(DATA_DIR);
+googleocr.init(storage).catch(() => {});
 server.listen(cfg.port, () => {
   const base = cfg.publicUrl || `http://localhost:${cfg.port}`;
   console.log('\n用藥小幫手伺服器已啟動（多位長輩版）');

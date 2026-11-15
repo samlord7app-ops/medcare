@@ -2096,8 +2096,66 @@ const normalizeRxLines = (rawText) => toHalfWidth(rawText).split('\n')
   .filter(Boolean);
 
 // 本機規則判讀：從辨識文字找出每一種藥的名稱、劑量、用法
+// 有欄位標題的單一藥品藥袋（例如「中文藥品：」「成份：」「外觀：」「用法用量：」「每次：」「健保碼：」）
+// 文字辨識常把標題拆成兩行（「成」「份:…」「外」「觀:…」），或把「觀」認成「餐」，都要認得
+const RX_COLOR = /(白|黃|紅|粉紅|橘|橙|綠|藍|紫|棕|褐|咖啡|灰|黑|米|透明|乳白)色/;
+const parseRxLabeled = (lines) => {
+  const all = lines.join('\n');
+  const pick = (re) => { const m = all.match(re); return m ? m[1].trim() : ''; };
+  const zh = pick(/中文(?:藥品|品名|藥名)(?:名稱)?\s*[:：]?\s*([^\n]+)/);
+  const en = pick(/英文(?:藥品|品名|藥名)(?:名稱)?\s*[:：]?\s*([^\n]+)/);
+  let ing = pick(/成\s*\n?\s*[份分]\s*[:：]\s*([^\n]+)/) || pick(/(?:^|\n)成\s*[份分]?\s*\n\s*([A-Za-z][^\n]+)/) || pick(/(?:主成分|學名)[^\S\n]*[:：][^\S\n]*([^\n]+)/);
+  const strength = pick(/含量(?:單位)?\s*[:：]?\s*([\d.]+\s*(?:MG|MCG|G|ML|IU|%))/i);
+  let usage = pick(/用法(?:用量)?[^\S\n]*[量用]?[^\S\n]*[:：]?[^\S\n]*([^\n]*[口服每天日睡前飯餐次][^\n]*)/);
+  if (!usage) usage = lines.find((l) => /口服|外用|每[天日]|一[天日]|睡前|飯[前後]|餐[前後]/.test(l) && !/適應|治療/.test(l)) || '';
+  usage = usage.replace(/^用法(用量)?\s*[量用]?\s*[:：]?\s*/, '');
+  const per = pick(/每次\s*[:：]?\s*([^\n]+)/);
+  let look = pick(/外\s*\n?\s*[觀覲餐觀]\s*[:：]\s*([^\n]+)/);
+  if (!look) look = lines.find((l) => RX_COLOR.test(l) && /形|錠|膠囊|刻|標誌/.test(l) && !/中文|英文|適應|用法/.test(l)) || '';
+  look = look.replace(/^外\s*[觀覲餐]?\s*[:：]?\s*/, '');
+  const nhi = pick(/健\s*保\s*碼\s*[:：]?\s*([A-Z]{1,2}\d{8,9})/i);
+  const ind = lines.filter((l) => /^適應|^治療|適應症/.test(l)).map((l) => l.replace(/^適應症?狀?\s*[:：]?\s*/, '')).join('').slice(0, 120);
+  const notes = pick(/(?:注意事項|警語|副作用)\s*[:：]?\s*([^\n]+)/);
+  const name = zh.replace(/^[:：]\s*/, '') || (en.length > 4 ? en : '') || ing;
+  const hasLabels = !!(zh || en) || (/成\s*\n?\s*[份分]\s*[:：]/.test(all) && /用法/.test(all));
+  if (!hasLabels || !name || !(usage || per || look || ing)) return null;
+  const useText = `${usage} ${per}`.replace(/\(包\)\s*\/\s*CC/gi, '').replace(/粒\s*\/\s*CC/gi, '粒');   // 「每次：一粒(包)/CC」是單位樣板，不是隨餐
+  return [{
+    name, dose: detectDose(per ? `每次${per.replace(/\(包\)\s*\/\s*CC/gi, '').replace(/\s+/g, '')}` : useText) || detectDose(useText) || '', freq: detectFreq(useText), meal: detectMeal(useText),
+    days: detectDays(lines.filter((l) => /天數|日數|天份|日份|給藥/.test(l)).join(' ')),
+    notes: notes || (ind ? `用途：${ind}` : ''), look: look.slice(0, 80), ingredient: [ing, strength].filter(Boolean).join(' ').slice(0, 80),
+    indication: ind, nhiCode: nhi,
+    nameEv: [zh, en, ing].filter(Boolean).join(' '), useEv: useText.trim(),
+  }];
+};
+// 表格被拆開的藥袋（先列出所有藥名，再列出所有用法）：照順序把藥名和用法配對
+const parseRxColumns = (lines) => {
+  const isName = (l) => RX_DRUG.test(l) && !RX_SKIP.test(l) && !detectFreq(l);
+  const drugs = [];
+  lines.forEach((l, i) => {
+    if (!isName(l)) return;
+    const prev = drugs[drugs.length - 1];
+    // 英文名一行、中文名下一行 → 同一種藥
+    if (prev && prev.end === i - 1 && /[A-Za-z]/.test(prev.lines[0]) && /[一-鿿]/.test(l) && prev.lines.length === 1) { prev.lines.push(l); prev.end = i; return; }
+    drugs.push({ lines: [l], start: i, end: i });
+  });
+  const uses = lines.filter((l, i) => detectFreq(l) && !isName(l) && !drugs.some((d) => i >= d.start && i <= d.end));
+  if (drugs.length < 2 || uses.length !== drugs.length) return null;
+  if (drugs.some((d) => uses.some((u) => lines.indexOf(u) > d.end && lines.indexOf(u) < (drugs[drugs.indexOf(d) + 1]?.start ?? -1)))) return null;   // 用法本來就跟在藥名後面，不是拆開的表格
+  return drugs.map((d, k) => {
+    const zhLine = d.lines.find((l) => /[一-鿿]/.test(l)) || '';
+    const enLine = d.lines.find((l) => /^[A-Za-z]/.test(l)) || '';
+    const u = uses[k];
+    return { name: (zhLine || enLine).replace(/^\(?\d{1,2}[).、\s]\s*/, ''), dose: detectDose(u), freq: detectFreq(u), meal: detectMeal(u), days: 0, notes: '', nameEv: d.lines.join(' '), useEv: u };
+  });
+};
+
 const parseRxText = (rawText) => {
   const lines = normalizeRxLines(rawText);
+  const labeled = parseRxLabeled(lines);
+  if (labeled) return labeled;
+  const cols = parseRxColumns(lines);
+  if (cols) return cols;
   const bag = parseRxBag(lines);
   if (bag) return bag;
   const isDrug = (l) => RX_DRUG.test(l) && !RX_SKIP.test(l);
@@ -2334,7 +2392,7 @@ const fdaMatchDrafts = (db, drafts, rawText) => {
     let cands = pick !== null ? found[pick].cands : drugSearch(db, d.nameEv || d.name, 4);
     if (pick !== null) used.add(pick);
     const best = cands[0];
-    if (strongPick(cands)) return { ...d, ...fdaPatch(best), fdaCands: cands, fdaScore: best.score };
+    if (strongPick(cands)) return { ...d, ...fdaPatch(best), look: d.look || best.look || '', fdaCands: cands, fdaScore: best.score };   // 藥袋上印的外觀優先（同一種藥不同藥廠外觀不同）
     return { ...d, fdaCands: cands, warns: [...d.warns, cands.length ? '藥名跟食藥署資料沒有完全對上，請從下面的候選點選，或自己修改' : '食藥署藥品外觀資料裡找不到這個藥名，請對照藥袋'] };
   });
   // 同一種藥的英文名、中文名各一行，被當成兩筆：留下對上資料的那一筆
@@ -2459,6 +2517,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
 
   const lastFile = useRef(null);
   const prepRef = useRef(null);
+  const gOkRef = useRef(null);                  // 伺服器有沒有 Google 雲端辨識（null＝還不知道，先試）
   const [crop, setCrop] = useState(null);       // 框選的範圍（0～1）
   // 選好照片 → 先讓使用者框選藥名那一塊（也可以整張）
   const handleFile = async (e, forceAI = false) => {
@@ -2472,6 +2531,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     prepRef.current = prep;
     setPhoto(prep.url);
     if (forceAI) { recognize(null, true); return; }
+    if (serverMode && gOkRef.current !== false) { recognize(null); return; }   // 有 Google 雲端辨識就整張交給它，不用框選
     setCrop(null);
     setStage('crop');
   };
@@ -2487,8 +2547,23 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     let text = '';
     let drafts = null;
     const dbP = serverMode ? loadDrugDB() : Promise.resolve(null);
-    // 1) 先在手機上辨識文字，再比對食藥署藥品資料（照片不離開手機）
-    if (!forceAI) {
+    // 0) 伺服器有設定 Google 雲端辨識：照片交給 Google 認文字（辨識完伺服器立刻永久刪除），準確度高很多
+    let googleOk = false;
+    if (!forceAI && serverMode && gOkRef.current !== false) {
+      setProgress({ text: 'Google 雲端辨識中…', pct: 0.35 });
+      try {
+        const body = JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' });
+        const r = parseUrl ? await fetch(parseUrl.replace(/\/parse$/, '/ocr'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }) : await api('/api/ocr', { method: 'POST', body });
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 503) gOkRef.current = false;
+        if (r.ok && j.text) {
+          text = j.text; items = parseRxText(text); mode = 'Google 雲端辨識'; googleOk = items.length > 0;
+          if (!items.length) note = 'Google 有讀到文字，但看不出藥名和用法，請看下面的辨識文字';
+        } else if (r.status !== 503) note = `Google 雲端辨識無法使用${j.error ? `（${j.error}）` : ''}，改用手機辨識`;
+      } catch (err) { note = 'Google 雲端辨識連不上，改用手機辨識'; }
+    }
+    // 1) 在手機上辨識文字，再比對食藥署藥品資料（照片不離開手機）
+    if (!forceAI && !googleOk) {
       setProgress({ text: '本機辨識文字中…（第一次要下載辨識程式，會比較久）', pct: 0 });
       try {
         const r = await ocrRxPhoto(prep, rect, (lang, p) => setProgress({ text: `本機辨識${lang}中…${rect ? '（只認框起來的地方）' : ''}`, pct: p }));
@@ -2496,7 +2571,9 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
         items = parseRxText(r.eng);
         if (!items.length) items = parseRxText(r.text);
         mode = rect ? '本機辨識（框選）' : '本機辨識';
-      } catch (err) { note = err.sandbox ? err.message : `本機辨識失敗（${err.message}）`; }
+      } catch (err) { note = `${note ? note + '；' : ''}${err.sandbox ? err.message : `本機辨識失敗（${err.message}）`}`; }
+    }
+    if (!forceAI) {
       if (items) {
         setProgress({ text: '比對食藥署藥品資料…（第一次要下載）', pct: 1 });
         const db = await dbP;
@@ -2506,7 +2583,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
       }
     }
     // 2) 本機辨識不出來（沒有任何一種藥對上食藥署資料）才用 AI
-    const localOk = drafts && drafts.some((d) => d.fdaOk);
+    const localOk = drafts && (drafts.some((d) => d.fdaOk) || (googleOk && drafts.length > 0));
     if ((forceAI || (!localOk && useAI)) && serverMode) {
       setProgress({ text: forceAI ? 'AI 辨識中…（辨識服務剛睡醒時要等 30～60 秒）' : '本機辨識不出來，改用 AI 辨識…（剛睡醒時要等 30～60 秒）', pct: 0 });
       try {
@@ -3307,7 +3384,16 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     setSnap({ busy: true, msg: '本機辨識中…' });
     let prep;
     try { prep = await prepareRxImage(file); } catch (e) { setSnap({ busy: false, msg: `${e.message}，請從下面點選` }); return; }
-    // 1) 先在手機上辨識文字，跟這次清單裡的藥比對
+    // 0) 伺服器有 Google 雲端辨識就先用它
+    if (serverMode) {
+      try {
+        setSnap({ busy: true, msg: 'Google 雲端辨識中…' });
+        const r = await api('/api/ocr', { method: 'POST', body: JSON.stringify({ image: prep.jpeg, mime: 'image/jpeg' }) });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.text && goTo(matchBagLocal(j.text, inUse, await loadDrugDB()), 'Google 雲端辨識')) return;
+      } catch (e) {}
+    }
+    // 1) 在手機上辨識文字，跟這次清單裡的藥比對
     let text = '';
     try {
       const dbP = serverMode ? loadDrugDB() : Promise.resolve(null);
