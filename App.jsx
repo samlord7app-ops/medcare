@@ -1716,8 +1716,17 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                 <div className="text-5xl font-black mt-1">{doseSpeak(next)} {next.time}</div>
                 {refillCellsFor(data, next, today).length > 0 && <div className="mt-3 inline-block bg-white text-gray-900 rounded-xl px-3 py-1 text-3xl font-black">打開第 {refillCellsFor(data, next, today).join('、')} 格</div>}
                 {next.count > 1 && !refillCellsFor(data, next, today).length && <div className="mt-3 inline-block bg-white/20 rounded-xl px-3 py-1 text-xl font-black">藥盒{slotOf(next.slot).label}格・{cupWhere(next)}（{phaseOf(next.phase).label}）</div>}
-                <div className="text-xl mt-2 opacity-95">{next.meds.map((m) => `${m.name}${m.look ? `（${m.look}）` : ''}`).join('、')}</div>
-                {next.meds.some((m) => medImg(m)) && <div className="flex flex-wrap gap-2 mt-2">{next.meds.map((m) => <MedThumb key={m.id} med={m} size="w-20 h-20" placeholder={false} />)}</div>}
+                <div className="mt-2 space-y-1.5">
+                  {next.meds.map((m) => (
+                    <div key={m.id} className="flex items-center gap-3 bg-white/15 rounded-2xl p-1.5">
+                      <MedThumb med={m} size="w-20 h-20" placeholder={false} />
+                      <div className="min-w-0 flex-1 px-1">
+                        <div className="text-xl font-black leading-snug">{m.name} <span className="text-lg font-bold opacity-90 whitespace-nowrap">{m.dose}</span></div>
+                        {m.look && <div className="text-base font-bold opacity-90 leading-snug">{m.look}</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 {nextSt === 'due' && (
                   <button onClick={() => markTaken(next.key)} className="mt-4 w-full bg-white text-orange-600 text-3xl font-black py-5 rounded-2xl active:scale-95 transition-all">我吃了</button>
                 )}
@@ -3486,27 +3495,48 @@ const RefillSheet = ({ data, onClose }) => {
   );
 };
 
+// 補藥做到一半先關掉（例如要去匯入、修改藥品）：進度存在這支手機，回來可以接著做（當天有效）
+const REFILL_DRAFT = 'medcare-refill-draft';
+const refillDraftGet = () => { try { const j = JSON.parse(lsGet(REFILL_DRAFT) || 'null'); return j && j.day === dateKey() ? j : null; } catch (e) { return null; } };
+const refillDraftClear = () => lsSet(REFILL_DRAFT, '');
 const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const today = dateKey();
   const last = data.refillPlan || null;
-  const [step, setStep] = useState('verify');
-  const [ok, setOk] = useState({});
-  const [skip, setSkip] = useState({});
+  const draft = useMemo(() => refillDraftGet(), []); // eslint-disable-line
+  const [step, setStep] = useState(draft?.step || 'verify');
+  const [ok, setOk] = useState(draft?.ok || {});
+  const [skip, setSkip] = useState(draft?.skip || {});
   const [editing, setEditing] = useState(null);
   const [rxOpen, setRxOpen] = useState(false);
-  const [o, setO] = useState(() => ({ box: last?.box || 'none', confuse: !!last?.confuse, prepacked: false, mixPhase: !!last?.mixPhase, mixSlots: !!last?.mixSlots, days: last?.days || 7, startTomorrow: new Date().getHours() >= 15, moves: {} }));
-  const [override, setOverride] = useState(() => ({ ...(last?.override || {}) }));
-  const [placeIdx, setPlaceIdx] = useState(0);
-  const [placed, setPlaced] = useState({});
+  const [o, setO] = useState(() => draft?.o || ({ box: last?.box || 'none', confuse: !!last?.confuse, prepacked: false, mixPhase: !!last?.mixPhase, mixSlots: !!last?.mixSlots, days: last?.days || 7, startTomorrow: new Date().getHours() >= 15, moves: {} }));
+  const [override, setOverride] = useState(() => draft?.override || ({ ...(last?.override || {}) }));
+  const [placeIdx, setPlaceIdx] = useState(draft?.placeIdx || 0);
+  const [placed, setPlaced] = useState(draft?.placed || {});
   const [snap, setSnap] = useState({ busy: false, msg: '' });
-  const [stockIn, setStockIn] = useState({});
+  const [stockIn, setStockIn] = useState(draft?.stockIn || {});
   const [by, setBy] = useState(() => lsGet('medcare-refill-by') || '');
-  const [pickup, setPickup] = useState('');
+  const [pickup, setPickup] = useState(draft?.pickup || '');
+  // 補藥過程中拍照匯入、修改、加照片：先放在這裡，按最後的「完成，通知家人」才寫進藥品設定
+  const [pend, setPend] = useState(() => draft?.pend || { add: [], edit: {} });
+  const allMeds = useMemo(() => {
+    const ids = new Set((data.meds || []).map((m) => m.id));
+    return [...(data.meds || []).map((m) => pend.edit[m.id] || m), ...pend.add.filter((m) => !ids.has(m.id))];
+  }, [data.meds, pend]);
+  const pendKind = (id) => (pend.add.some((m) => m.id === id) ? 'add' : pend.edit[id] ? 'edit' : '');
+  const pendCount = pend.add.length + Object.keys(pend.edit).length;
+  const stageMed = (m) => setPend((p) => (p.add.some((x) => x.id === m.id)
+    ? { ...p, add: p.add.map((x) => (x.id === m.id ? m : x)) }
+    : (data.meds || []).some((x) => x.id === m.id) ? { ...p, edit: { ...p.edit, [m.id]: m } } : { ...p, add: [...p.add, m] }));
   const card = 'bg-white rounded-3xl shadow-sm p-5';
+  const doneRef = useRef(false);
+  useEffect(() => {
+    if (doneRef.current) return;
+    lsSet(REFILL_DRAFT, JSON.stringify({ day: today, at: Date.now(), step, ok, skip, o, override, placeIdx, placed, stockIn, pickup, pend }));
+  }, [step, ok, skip, o, override, placeIdx, placed, stockIn, pickup, pend]); // eslint-disable-line
 
-  const meds = (data.meds || []).filter((m) => !m.endDate || m.endDate >= today);
+  const meds = allMeds.filter((m) => !m.endDate || m.endDate >= today);
   const inUse = meds.filter((m) => !skip[m.id]);
-  const byId = Object.fromEntries((data.meds || []).map((m) => [m.id, m]));
+  const byId = Object.fromEntries(allMeds.map((m) => [m.id, m]));
   const rec = recommendRefill(inUse, o);
   // 不能重新分的藥（藥水、外用、需要時吃…）、直立式藥盒：一定留原袋；其他照家屬的選擇，沒選就照建議
   const lockedBag = (m) => o.box === 'rack' || !(m.slots || []).length || !!(bagReason(m) && !bagReason(m).prn);
@@ -3524,7 +3554,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const splitQty = (id) => cells.filter((c) => c.kind === 'split').reduce((t, c) => t + (c.meds.find((x) => x.id === id)?.qty || 0), 0);
   const bagGroups = cells.filter((c) => c.kind === 'bag');
 
-  const saveMed = (m) => { update((d) => ({ ...d, meds: d.meds.some((x) => x.id === m.id) ? d.meds.map((x) => (x.id === m.id ? m : x)) : [...d.meds, m] })); setOk((x) => ({ ...x, [m.id]: false })); setEditing(null); };
+  const saveMed = (m) => { stageMed(m); setOk((x) => ({ ...x, [m.id]: false })); setEditing(null); };
 
   // 照藥袋：AI 讀出藥名，跳到那一包
   const snapBag = async (file) => {
@@ -3569,7 +3599,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     const changed = [];
     update((d) => ({
       ...d,
-      meds: d.meds.map((m) => {
+      meds: [...d.meds.map((m) => pend.edit[m.id] || m), ...pend.add.filter((m) => !d.meds.some((x) => x.id === m.id))].map((m) => {
         const v = stockIn[m.id];
         const patch = {};
         if (v !== undefined && v !== '' && !Number.isNaN(Number(v))) { patch.stock = Math.max(0, Number(v)); if (!hasStock(m) || Number(m.stock) !== patch.stock) changed.push(m.name); }
@@ -3580,8 +3610,10 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
       settings: anySplit || o.box !== 'none' ? { ...d.settings, pillbox: { ...(d.settings.pillbox || {}), enabled: true, days: o.days, lastRefill: start } } : d.settings,
       events: addEvent(d.events, { type: 'refill_done', by: name || '家人', until, message: `${name || '家人'}補好藥了：${METHOD_TEXT[method]}，共 ${cells.length} 格${until ? `，可以吃到 ${mdText(until)}` : ''}` }),
     }));
+    doneRef.current = true; refillDraftClear(); setPend({ add: [], edit: {} });
     onDone?.(plan);
   };
+  const restart = () => { setPend({ add: [], edit: {} }); setStep('verify'); setOk({}); setSkip({}); setPlaceIdx(0); setPlaced({}); setStockIn({}); setPickup(''); setOverride({ ...(last?.override || {}) }); };
 
   const head = (n, t) => (
     <div className="flex justify-between items-center">
@@ -3600,17 +3632,18 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   );
   const check = (k, label) => <label className="flex items-start gap-2 text-sm text-gray-800"><input type="checkbox" className="mt-1" checked={!!o[k]} onChange={(e) => setOpt(k, e.target.checked)} /><span>{label}</span></label>;
 
-  const s = steps[placeIdx];
+  const s = steps[Math.min(placeIdx, Math.max(0, steps.length - 1))];
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 overflow-y-auto">
       {editing && <MedEditor med={editing} onSave={saveMed} onClose={() => setEditing(null)} />}
-      {rxOpen && <RxImport serverMode={serverMode} existingMeds={data.meds} onClose={() => setRxOpen(false)} onImport={(list) => { update((d) => ({ ...d, meds: [...d.meds, ...list] })); setRxOpen(false); }} />}
+      {rxOpen && <RxImport serverMode={serverMode} existingMeds={allMeds} onClose={() => setRxOpen(false)} onImport={(list) => { setPend((p) => ({ ...p, add: [...p.add, ...list] })); setRxOpen(false); }} />}
       <div className="max-w-xl mx-auto p-4 pb-16 space-y-4">
 
         {step === 'verify' && (
           <div className={`${card} space-y-3`}>
             {head(1, '核對藥品')}
             <p className="text-sm text-gray-600">照處方箋或藥袋，確認每一種藥的品項、外觀、吃法都對，<b>每一項都按「正確」</b>才能往下。這次不用補的藥按「這次不補」。</p>
+            <p className="text-sm text-blue-800 bg-blue-50 rounded-xl px-3 py-2">藥品不對？直接在這裡按「拍處方箋／藥袋」匯入，或在藥上按「修改」，不用先按正確。這裡拍照匯入、修改、加的照片，<b>要做到最後按「完成，通知家人」才會存進「藥品設定」</b>；沒完成前，長輩的提醒和藥品設定都不會變。先關掉也可以，進度會留著，回來接著做。{draft && Object.keys(draft.ok || {}).length > 0 && <button onClick={restart} className="ml-1 underline font-bold">從頭重新核對</button>}</p>
             <div className="grid grid-cols-2 gap-2">
               <button onClick={() => setRxOpen(true)} className="bg-blue-50 text-blue-700 font-black py-2.5 rounded-xl flex items-center justify-center gap-1"><CameraIcon className="w-5 h-5" />拍處方箋／藥袋</button>
               <button onClick={() => setEditing(emptyMed())} className="bg-blue-50 text-blue-700 font-black py-2.5 rounded-xl flex items-center justify-center gap-1"><PlusIcon className="w-5 h-5" />手動新增</button>
@@ -3619,8 +3652,9 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             {meds.map((m) => (
               <div key={m.id} className={`rounded-2xl border-2 p-3 ${skip[m.id] ? 'border-gray-200 bg-gray-50 opacity-60' : ok[m.id] ? 'border-green-400 bg-green-50' : 'border-gray-200'}`}>
                 <div className="flex gap-3 items-start">
-                  <PhotoPick onPick={(url) => { update((d) => ({ ...d, meds: d.meds.map((x) => (x.id === m.id ? { ...x, photo: url } : x)) })); }} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-20 h-20" zoom={false} />{!medImg(m) && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
+                  <PhotoPick onPick={(url) => stageMed({ ...m, photo: url })} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-20 h-20" zoom={false} />{!medImg(m) && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
                   <div className="min-w-0">
+                    {pendKind(m.id) && <span className={`inline-block text-xs font-black px-2 py-0.5 rounded mb-0.5 ${pendKind(m.id) === 'add' ? 'bg-purple-100 text-purple-800' : 'bg-amber-100 text-amber-900'}`}>{pendKind(m.id) === 'add' ? '新加入，補完才存進藥品設定' : '有修改，補完才存進藥品設定'}</span>}
                     <div className="text-lg font-black text-gray-900 leading-tight">{m.name} <span className="text-base font-bold text-gray-600">{m.dose}</span></div>
                     <div className="text-sm text-gray-700">{(m.slots || []).length ? `${slotsText(m.slots)}・${m.meal || ''}` : '需要時才吃'}{m.look ? `・外觀：${m.look}` : ''}</div>
                     {hasStock(m) && <div className="text-xs text-gray-500">目前記錄剩 {fmtQty(m.stock)} 顆</div>}
@@ -3780,6 +3814,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <label className="block"><span className="font-bold text-gray-700">下次回診或領藥日（選填）</span><input type="date" value={pickup} onChange={(e) => setPickup(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1" /></label>
             <label className="block"><span className="font-bold text-gray-700">補藥的人（會用 LINE 告訴其他家人）</span><input value={by} onChange={(e) => setBy(e.target.value)} placeholder="例如：小明" className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1" /></label>
             <div className="text-xs text-gray-500">LINE 通知只寫「誰補好藥、可以吃到幾月幾日」，不會寫藥名。</div>
+            {pendCount > 0 && <div className="text-sm font-bold text-purple-900 bg-purple-50 rounded-xl px-3 py-2">按下完成後，補藥時拍照匯入或修改的藥會一起存進「藥品設定」：{pend.add.length ? `新加入 ${pend.add.length} 種` : ''}{pend.add.length && Object.keys(pend.edit).length ? '、' : ''}{Object.keys(pend.edit).length ? `修改 ${Object.keys(pend.edit).length} 種` : ''}</div>}
             {nav(() => setStep('place'), finish, '完成，通知家人', false)}
           </div>
         )}
@@ -3795,7 +3830,12 @@ const RefillHome = ({ data, onStart, onPrint }) => {
   const card = 'bg-white rounded-3xl shadow-sm p-5';
   return (
     <>
-      <button onClick={onStart} className="w-full bg-blue-600 text-white font-black text-lg py-4 rounded-2xl">{p ? '開始新的補藥' : '開始補藥'}</button>
+      {refillDraftGet()
+        ? <div className="grid grid-cols-2 gap-2">
+            <button onClick={onStart} className="bg-blue-600 text-white font-black text-lg py-4 rounded-2xl">接著補藥</button>
+            <button onClick={() => { refillDraftClear(); onStart(); }} className="bg-white border-2 border-blue-200 text-blue-700 font-black text-lg py-4 rounded-2xl">重新開始</button>
+          </div>
+        : <button onClick={onStart} className="w-full bg-blue-600 text-white font-black text-lg py-4 rounded-2xl">{p ? '開始新的補藥' : '開始補藥'}</button>}
       {!p && <div className={`${card} text-sm text-gray-700 space-y-1`}><div className="font-black text-gray-900 text-base">補藥怎麼做</div><p>1. 核對藥品，每一項按「正確」　2. 選分法（藥盒、原袋直立分或重新分藥）　3. 看分格建議，在格子上寫號碼　4. 一包一包放　5. 更新藥量，用 LINE 通知家人。</p></div>}
       {p && (
         <div className={`${card} space-y-3`}>
