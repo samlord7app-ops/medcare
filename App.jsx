@@ -1115,12 +1115,15 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
         )}
 
         {meds.length > 0 && (
-          <div className="mt-6 space-y-3">
+          <div className="mt-4 space-y-2">
             {meds.map((m) => (
-              <div key={m.id} className="bg-white text-gray-900 rounded-[1.5rem] p-5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <div className="text-3xl font-black">{m.name}</div>
-                  <div className="text-2xl font-bold text-gray-600 shrink-0">{m.dose}</div>
+              <div key={m.id} className="bg-white text-gray-900 rounded-[1.5rem] p-3">
+                <div className="flex gap-3">
+                  <MedThumb med={m} size="w-28 h-28" placeholder={false} />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-3xl font-black leading-tight">{m.name} <span className="text-2xl font-bold text-gray-600 whitespace-nowrap">{m.dose}</span></div>
+                    {m.look && <div className="text-lg font-bold text-gray-800 leading-snug mt-1">外觀：{m.look}</div>}
+                  </div>
                 </div>
                 <MedTags med={m} big />
                 {m.notes && <div className="mt-2 text-lg text-gray-700">{m.notes}</div>}
@@ -1714,6 +1717,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                 {refillCellsFor(data, next, today).length > 0 && <div className="mt-3 inline-block bg-white text-gray-900 rounded-xl px-3 py-1 text-3xl font-black">打開第 {refillCellsFor(data, next, today).join('、')} 格</div>}
                 {next.count > 1 && !refillCellsFor(data, next, today).length && <div className="mt-3 inline-block bg-white/20 rounded-xl px-3 py-1 text-xl font-black">藥盒{slotOf(next.slot).label}格・{cupWhere(next)}（{phaseOf(next.phase).label}）</div>}
                 <div className="text-xl mt-2 opacity-95">{next.meds.map((m) => `${m.name}${m.look ? `（${m.look}）` : ''}`).join('、')}</div>
+                {next.meds.some((m) => medImg(m)) && <div className="flex flex-wrap gap-2 mt-2">{next.meds.map((m) => <MedThumb key={m.id} med={m} size="w-20 h-20" placeholder={false} />)}</div>}
                 {nextSt === 'due' && (
                   <button onClick={() => markTaken(next.key)} className="mt-4 w-full bg-white text-orange-600 text-3xl font-black py-5 rounded-2xl active:scale-95 transition-all">我吃了</button>
                 )}
@@ -1734,13 +1738,13 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
               const st = slotStatus(data, s.key, today, now);
               const multi = doses.length > 1;
               return (
-                <section key={s.key} className={`rounded-[2rem] border-2 p-5 ${s.card}`}>
+                <section key={s.key} className={`rounded-[2rem] border-2 p-3 ${s.card}`}>
                   <div className="flex justify-between items-center gap-2">
                     <div className={`text-3xl font-black ${s.text}`}>{s.label} <span className="text-2xl">{multi || doses[0].phase ? `${MEAL_NAME[s.key] || ''} ${data.settings.slots[s.key]}` : data.settings.slots[s.key]}</span></div>
                     {!multi && <StatusBadge status={st === 'taken' ? doseBadge(data, doses[0], today, now) : st} big />}
                   </div>
                   {multi && <div className={`text-lg font-bold mt-1 ${s.text}`}>這一格有 {doses.length} 個小藥杯，照時間一杯一杯吃</div>}
-                  <div className="mt-3 space-y-3">
+                  <div className="mt-2 space-y-2">
                     {doses.map((x, i) => {
                       const dst = doseStatus(data, x, today, now);
                       const rec = doseRec(data.logs, today, x);
@@ -1752,16 +1756,17 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                         <div className="space-y-2">
                           {cellNos.length > 0 && <div className="text-2xl font-black text-gray-900 bg-white rounded-2xl px-4 py-2 border-2 border-gray-300">打開第 {cellNos.join('、')} 格</div>}
                           {x.meds.map((m) => (
-                            <button key={m.id} onClick={() => setDetail(m)} className="w-full text-left bg-white rounded-2xl p-4 shadow-sm active:scale-[0.98] transition-all">
-                              {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-20 h-20 rounded-xl object-cover border border-gray-200 mb-2" />}
-                              <div className="flex justify-between items-baseline gap-2">
-                                <span className="text-2xl font-black text-gray-900">{m.name}</span>
-                                <span className="text-xl font-bold text-gray-500 shrink-0">{m.dose}</span>
+                            <div key={m.id} role="button" tabIndex={0} onClick={() => setDetail(m)} onKeyDown={(e) => { if (e.key === 'Enter') setDetail(m); }} className="w-full text-left bg-white rounded-2xl p-3 shadow-sm active:scale-[0.98] transition-all cursor-pointer">
+                              <div className="flex gap-3">
+                                <MedThumb med={m} size="w-28 h-28" placeholder={false} />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-2xl font-black text-gray-900 leading-tight">{m.name} <span className="text-xl font-bold text-gray-500 whitespace-nowrap">{m.dose}</span></div>
+                                  {m.look && <div className="text-lg font-bold text-gray-800 leading-snug mt-1">外觀：{m.look}</div>}
+                                </div>
                               </div>
-                              {m.look && <div className="text-xl font-bold text-gray-800 mt-1">外觀：{m.look}</div>}
                               <MedTags med={m} big />
-                              <div className="text-base text-blue-600 font-bold mt-2">點我看注意事項 ›</div>
-                            </button>
+                              <div className="text-base text-blue-600 font-bold mt-1.5">點我看注意事項 ›</div>
+                            </div>
                           ))}
                           {dst === 'taken' && <div className={`text-xl font-bold ${rec?.timing === 'late' ? 'text-orange-700' : 'text-green-700'}`}>已在 {fmtTime(rec.at)} 吃過了{takenNote(rec)}</div>}
                           {dst === 'missed' && <div className="text-xl font-bold text-red-700">這次的藥超過時間還沒按，已通知家人。如果已經吃了，請按下面的按鈕記下來。</div>}
@@ -1775,12 +1780,12 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
                       );
                       if (!p) return <div key={x.key}>{body}</div>;
                       return (
-                        <div key={x.key} className={`rounded-2xl border-2 p-3 ${p.card}`}>
-                          <div className="flex justify-between items-center gap-2 mb-2">
+                        <div key={x.key} className={`rounded-2xl border-2 p-2 ${p.card}`}>
+                          <div className="flex justify-between items-center gap-2 mb-1.5 px-1">
                             <div className={`text-2xl font-black ${p.text}`}>{p.label} <span className="text-xl">{x.time}</span></div>
                             {multi ? <StatusBadge status={doseBadge(data, x, today, now)} big /> : null}
                           </div>
-                          {multi && !refillCellsFor(data, x, today).length && <div className={`text-lg font-bold mb-2 ${p.text}`}>{cupWhere(x)}（{p.color}）</div>}
+                          {multi && !refillCellsFor(data, x, today).length && <div className={`text-lg font-bold mb-1.5 px-1 ${p.text}`}>{cupWhere(x)}（{p.color}）</div>}
                           {body}
                         </div>
                       );
@@ -3822,22 +3827,23 @@ const MedTable = ({ data }) => {
   return (
     <div className="space-y-3">
       {rows.map(({ s, doses }) => (
-        <div key={s.key} className={`rounded-2xl border-2 p-4 ${s.card}`}>
-          <div className={`text-xl font-black ${s.text}`}>{s.label}<span className="text-base font-bold ml-2">{MEAL_NAME[s.key] ? `${MEAL_NAME[s.key]} ` : ''}{data.settings.slots[s.key]}</span></div>
-          <div className="space-y-3 mt-2">
+        <div key={s.key} className={`rounded-2xl border-2 p-2.5 ${s.card}`}>
+          <div className={`text-xl font-black px-1 ${s.text}`}>{s.label}<span className="text-base font-bold ml-2">{MEAL_NAME[s.key] ? `${MEAL_NAME[s.key]} ` : ''}{data.settings.slots[s.key]}</span></div>
+          <div className="space-y-2 mt-1.5">
             {doses.map((x) => (
-              <div key={x.key} className="space-y-2">
-                {x.phase && <div className="flex items-center gap-2"><PhaseChip phase={x.phase} /><span className="font-black text-gray-800">{x.time}</span>{x.count > 1 && <span className="text-sm text-gray-500 font-bold">{cupWhere(x)}</span>}</div>}
+              <div key={x.key} className="space-y-1.5">
+                {x.phase && <div className="flex items-center gap-2 px-1"><PhaseChip phase={x.phase} /><span className="font-black text-gray-800">{x.time}</span>{x.count > 1 && <span className="text-sm text-gray-500 font-bold">{cupWhere(x)}</span>}</div>}
                 {x.meds.map((m) => (
-                  <div key={m.id} className="bg-white rounded-xl p-3">
-                    {medImg(m) && <img src={medImg(m)} onError={hideBrokenImg} alt={`${m.name}的照片`} className="w-16 h-16 rounded-xl object-cover border border-gray-200 mb-1.5" />}
-                    <div className="flex justify-between items-baseline gap-2">
-                      <span className="text-lg font-black text-gray-900">{m.name}</span>
-                      <span className="font-bold text-gray-600 shrink-0">{m.dose}</span>
+                  <div key={m.id} className="bg-white rounded-xl p-2.5">
+                    <div className="flex gap-3">
+                      <MedThumb med={m} size="w-24 h-24" placeholder={false} />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-lg font-black text-gray-900 leading-snug">{m.name} <span className="text-base font-bold text-gray-600 whitespace-nowrap">{m.dose}</span></div>
+                        <div className="text-sm text-gray-700 font-bold leading-snug mt-0.5">外觀：{m.look || <span className="text-gray-400 font-normal">未填（到「藥品設定」補上）</span>}</div>
+                        <div className="-mt-1"><MedTags med={m} /></div>
+                      </div>
                     </div>
-                    <div className="text-sm text-gray-700 font-bold mt-0.5">外觀：{m.look || <span className="text-gray-400 font-normal">未填（到「藥品設定」補上）</span>}</div>
-                    <MedTags med={m} />
-                    {m.notes && <div className="text-sm text-amber-900 bg-amber-50 rounded-lg px-2 py-1 mt-1.5">{m.notes}</div>}
+                    {m.notes && <div className="text-sm text-amber-900 bg-amber-50 rounded-lg px-2 py-1 mt-1.5 leading-snug">{m.notes}</div>}
                   </div>
                 ))}
               </div>
