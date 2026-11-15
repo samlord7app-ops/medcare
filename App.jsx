@@ -1864,31 +1864,116 @@ const prepareRxImage = async (file, maxSide = 1800) => {
   }
   gx.putImageData(px, 0, 0);
   const jpegUrl = color.toDataURL('image/jpeg', 0.85);
-  return { url: preview || jpegUrl, color, gray, jpeg: jpegUrl.split(',')[1] };
+  return { url: preview || jpegUrl, color, gray, source, jpeg: jpegUrl.split(',')[1] };
 };
 
-let rxOcrWorker = null;
-const runRxOCR = async (canvas, onProgress) => {
-  await loadScript(TESSERACT_URL, 'Tesseract');
-  if (!rxOcrWorker) {
-    rxOcrWorker = window.Tesseract.createWorker('chi_tra+eng', 1, {
-      logger: (m) => { if (m.status === 'recognizing text') rxOcrWorker.onProgress?.(m.progress); },
-    });
+// ---- 給文字辨識用的照片：裁切 → 放大 → 拉對比 → 扶正 → 清楚的黑白字 ----
+// rect：0～1 的比例（框選的範圍），不給就整張
+const ocrPrepare = (source, rect) => {
+  const sw = source.width; const sh = source.height;
+  const r = rect ? { x: rect.x * sw, y: rect.y * sh, w: Math.max(8, rect.w * sw), h: Math.max(8, rect.h * sh) } : { x: 0, y: 0, w: sw, h: sh };
+  // 字要夠大才認得：框選的放大到寬約 2400，整張長邊約 3000；總像素最多 900 萬
+  let k = (rect ? 3200 / r.w : 4000 / Math.max(r.w, r.h));
+  k = Math.min(k, 4, Math.sqrt(9e6 / (r.w * r.h)));
+  const w = Math.max(1, Math.round(r.w * k)); const h = Math.max(1, Math.round(r.h * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+  x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+  x.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, w, h);
+  let px = x.getImageData(0, 0, w, h);
+  // 灰階
+  let g = new Float32Array(w * h);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = 0.299 * px.data[i] + 0.587 * px.data[i + 1] + 0.114 * px.data[i + 2];
+  // 扶正：試 -6°～6°，找文字行最整齊的角度（縮小來算比較快）
+  const angle = (() => {
+    const s = Math.min(1, 900 / w); const ww = Math.max(1, Math.round(w * s)); const hh = Math.max(1, Math.round(h * s));
+    const pts = [];
+    let sum = 0; for (let j = 0; j < g.length; j += 7) sum += g[j];
+    const mean = sum / Math.ceil(g.length / 7);
+    for (let yy = 0; yy < hh; yy++) for (let xx = 0; xx < ww; xx++) {
+      const v = g[Math.floor(yy / s) * w + Math.floor(xx / s)];
+      if (v < mean * 0.62) pts.push(xx - ww / 2, yy - hh / 2);
+    }
+    if (pts.length < 200) return 0;
+    let best = 0; let bestScore = -1;
+    for (let a = -6; a <= 6.001; a += 0.5) {
+      const t = (a * Math.PI) / 180; const sn = Math.sin(t); const cs = Math.cos(t);
+      const bins = new Float32Array(hh * 2 + 4);
+      for (let i = 0; i < pts.length; i += 2) { const yv = -pts[i] * sn + pts[i + 1] * cs + hh; bins[Math.max(0, Math.min(bins.length - 1, yv | 0))] += 1; }
+      let sc = 0; for (let i = 1; i < bins.length; i++) { const d = bins[i] - bins[i - 1]; sc += d * d; }
+      if (sc > bestScore) { bestScore = sc; best = a; }
+    }
+    return best;
+  })();
+  if (Math.abs(angle) >= 0.5) {
+    const c2 = document.createElement('canvas'); c2.width = w; c2.height = h;
+    const x2 = c2.getContext('2d'); x2.fillStyle = '#fff'; x2.fillRect(0, 0, w, h);
+    x2.translate(w / 2, h / 2); x2.rotate((-angle * Math.PI) / 180); x2.drawImage(c, -w / 2, -h / 2);
+    px = x2.getImageData(0, 0, w, h);
+    for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = 0.299 * px.data[i] + 0.587 * px.data[i + 1] + 0.114 * px.data[i + 2];
   }
-  rxOcrWorker.onProgress = onProgress;
+  // 局部拉對比＋二值化（Bradley 法：跟附近的平均亮度比，反光、陰影比較不怕）
+  const W1 = w + 1; const ii = new Uint32Array(W1 * (h + 1));   // 最大 255×900 萬，Uint32 裝得下
+  for (let yy = 0; yy < h; yy++) { let row = 0; for (let xx = 0; xx < w; xx++) { row += g[yy * w + xx]; ii[(yy + 1) * W1 + xx + 1] = ii[yy * W1 + xx + 1] + row; } }
+  const half = Math.max(8, Math.round(Math.min(w, h) / 28));
+  const out = x.createImageData(w, h); const o = out.data;
+  const grayImg = x.createImageData(w, h); const gd = grayImg.data;
+  for (let yy = 0; yy < h; yy++) {
+    const y0 = Math.max(0, yy - half); const y1 = Math.min(h, yy + half + 1);
+    for (let xx = 0; xx < w; xx++) {
+      const x0 = Math.max(0, xx - half); const x1 = Math.min(w, xx + half + 1);
+      const area = (x1 - x0) * (y1 - y0);
+      const m = (ii[y1 * W1 + x1] - ii[y0 * W1 + x1] - ii[y1 * W1 + x0] + ii[y0 * W1 + x0]) / area;
+      const v = g[yy * w + xx];
+      const ink = v < m * 0.86 && v < 235;
+      const p = (yy * w + xx) * 4;
+      o[p] = o[p + 1] = o[p + 2] = ink ? 0 : 255; o[p + 3] = 255;
+      const st = Math.max(0, Math.min(255, 255 - (m - v) * 3.2));   // 拉高局部對比的灰階版（給中文用）
+      gd[p] = gd[p + 1] = gd[p + 2] = v < m ? st : 255; gd[p + 3] = 255;
+    }
+  }
+  const bin = document.createElement('canvas'); bin.width = w; bin.height = h; bin.getContext('2d').putImageData(out, 0, 0);
+  const gray = document.createElement('canvas'); gray.width = w; gray.height = h; gray.getContext('2d').putImageData(grayImg, 0, 0);
+  return { bin, gray, angle, w, h };
+};
+
+
+const rxOcrWorkers = {};
+const runRxOCR = async (canvas, onProgress, lang = 'chi_tra+eng', psm = '3') => {
+  await loadScript(TESSERACT_URL, 'Tesseract');
+  if (!rxOcrWorkers[lang]) {
+    const holder = {};
+    holder.p = window.Tesseract.createWorker(lang, 1, {
+      logger: (m) => { if (m.status === 'recognizing text') holder.onProgress?.(m.progress); },
+    });
+    rxOcrWorkers[lang] = holder;
+  }
+  const holder = rxOcrWorkers[lang];
+  holder.onProgress = onProgress;
   let worker;
   try {
-    worker = await rxOcrWorker;
+    worker = await holder.p;
   } catch (e) {
-    rxOcrWorker = null;
+    delete rxOcrWorkers[lang];
     // 預覽視窗、內嵌網頁常禁止建立背景程式（Worker），文字辨識就無法執行
     if (/worker|blob|SecurityError|cannot be accessed/i.test(`${e?.name} ${e?.message}`)) {
       throw Object.assign(new Error('這個視窗不允許執行文字辨識（常見於預覽視窗）。請把 index.html 下載後用 Chrome／Safari 開啟，或改用下方「直接輸入藥袋上的文字」'), { sandbox: true });
     }
     throw e;
   }
+  try { await worker.setParameters({ tessedit_pageseg_mode: String(psm), preserve_interword_spaces: '1', user_defined_dpi: '300' }); } catch (e) {}
   const { data } = await worker.recognize(canvas);
   return data.text || '';
+};
+// 本機辨識：先處理照片（放大、拉對比、扶正），英文和中文分開認（英文藥名、QD／PC 單獨用英文認準很多）
+const ocrRxPhoto = async (prep, rect, onProgress) => {
+  const p = ocrPrepare(prep.source || prep.color, rect);
+  const psm = rect ? '6' : '3';
+  const eng = await runRxOCR(p.gray, (x) => onProgress?.('英文', x * 0.5), 'eng', psm);
+  let chi = '';
+  try { chi = await runRxOCR(p.gray, (x) => onProgress?.('中文', 0.5 + x * 0.5), 'chi_tra', psm); } catch (e) { if (e.sandbox) throw e; }
+  return { eng, chi, text: [eng.trim(), chi.trim()].filter(Boolean).join('\n') };
 };
 const inSandboxPreview = () => { try { return /claudeusercontent\.com$/i.test(window.location.hostname) || window.self !== window.top; } catch (e) { return true; } };
 
@@ -2324,6 +2409,38 @@ const matchBagLocal = (text, meds, db) => {
   return best && best.score >= 0.5 ? meds.find((m) => m.id === best.lic) : null;
 };
 
+// 框選藥名那一塊：手指在照片上拉一個框（只認框起來的地方，會放大來認，比整張準很多）
+const CropBox = ({ src, rect, onChange, onUse, onWhole, onRetake }) => {
+  const boxRef = useRef(null);
+  const start = useRef(null);
+  const pos = (e) => {
+    const b = boxRef.current.getBoundingClientRect();
+    return { x: Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), y: Math.max(0, Math.min(1, (e.clientY - b.top) / b.height)) };
+  };
+  const down = (e) => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} start.current = pos(e); onChange(null); };
+  const move = (e) => {
+    if (!start.current) return;
+    const a = start.current; const b = pos(e);
+    onChange({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+  };
+  const up = () => { start.current = null; if (rect && (rect.w < 0.04 || rect.h < 0.02)) onChange(null); };
+  const ok = rect && rect.w >= 0.04 && rect.h >= 0.02;
+  return (
+    <div className="space-y-3">
+      <p className="text-sm font-bold text-gray-800">用手指在照片上拉一個框，框住<span className="text-blue-700">藥名和用法</span>那一塊，會放大來辨識，比整張準很多。</p>
+      <div ref={boxRef} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} className="relative select-none rounded-xl overflow-hidden bg-gray-100" style={{ touchAction: 'none' }}>
+        <img src={src} alt="要辨識的照片" draggable={false} className="w-full block pointer-events-none" />
+        {rect && <div className="absolute border-4 border-blue-500 bg-blue-500/10 pointer-events-none" style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%`, boxShadow: '0 0 0 9999px rgba(15,23,42,.45)' }} />}
+      </div>
+      <button onClick={onUse} disabled={!ok} className={`w-full font-black py-4 rounded-2xl text-lg ${ok ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-400'}`}>{ok ? '辨識框起來的地方' : '先拉一個框'}</button>
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={onWhole} className="bg-blue-50 text-blue-700 font-black py-3 rounded-2xl">整張辨識</button>
+        <button onClick={onRetake} className="bg-gray-100 text-gray-700 font-black py-3 rounded-2xl">重新拍</button>
+      </div>
+    </div>
+  );
+};
+
 const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl = '' }) => {
   const [stage, setStage] = useState('pick');   // pick → working → review
   const [useAI, setUseAI] = useState(true);   // 本機＋食藥署資料辨識不出來時，才用 AI（伺服器模式）
@@ -2341,16 +2458,28 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
   const existing = new Set(existingMeds.map((m) => normName(m.name)));
 
   const lastFile = useRef(null);
+  const prepRef = useRef(null);
+  const [crop, setCrop] = useState(null);       // 框選的範圍（0～1）
+  // 選好照片 → 先讓使用者框選藥名那一塊（也可以整張）
   const handleFile = async (e, forceAI = false) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     lastFile.current = file;
     setError('');
-    setStage('working');
     let prep;
     try { prep = await prepareRxImage(file); } catch (err) { setError(err.message); setStage('pick'); return; }
+    prepRef.current = prep;
     setPhoto(prep.url);
+    if (forceAI) { recognize(null, true); return; }
+    setCrop(null);
+    setStage('crop');
+  };
+  const recognize = async (rect, forceAI = false) => {
+    const prep = prepRef.current;
+    if (!prep) return;
+    setError('');
+    setStage('working');
 
     let items = null;
     let mode = '';
@@ -2362,15 +2491,17 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     if (!forceAI) {
       setProgress({ text: '本機辨識文字中…（第一次要下載辨識程式，會比較久）', pct: 0 });
       try {
-        text = await runRxOCR(prep.gray, (p) => setProgress({ text: '本機辨識文字中…', pct: p }));
-        items = parseRxText(text);
-        mode = '本機辨識';
+        const r = await ocrRxPhoto(prep, rect, (lang, p) => setProgress({ text: `本機辨識${lang}中…${rect ? '（只認框起來的地方）' : ''}`, pct: p }));
+        text = r.text;
+        items = parseRxText(r.eng);
+        if (!items.length) items = parseRxText(r.text);
+        mode = rect ? '本機辨識（框選）' : '本機辨識';
       } catch (err) { note = err.sandbox ? err.message : `本機辨識失敗（${err.message}）`; }
       if (items) {
         setProgress({ text: '比對食藥署藥品資料…（第一次要下載）', pct: 1 });
         const db = await dbP;
         drafts = items.map(toRxDraft);
-        if (db) { drafts = fdaMatchDrafts(db, drafts, text); mode = '本機辨識＋食藥署藥品資料'; }
+        if (db) { drafts = fdaMatchDrafts(db, drafts, text); mode = `${mode}＋食藥署藥品資料`; }
         else if (serverMode) note = '食藥署藥品資料下載不到，只用本機辨識';
       }
     }
@@ -2394,7 +2525,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
             return { ...d, fdaCands: cands };
           });
           note = forceAI ? '' : '本機辨識不出來，已改用 AI 辨識';
-        } else if (!drafts) note = j.error ? `AI 辨識無法使用（${j.error}）` : 'AI 也辨識不出來';
+        } else if (!drafts) note = `${note ? note + '；' : ''}${j.error ? `AI 辨識無法使用（${j.error}）` : 'AI 也辨識不出來'}`;
         else note = `${note ? note + '；' : ''}AI 辨識無法使用${j.error ? `（${j.error}）` : ''}，先用本機辨識的結果`;
       } catch (err) { note = `${note ? note + '；' : ''}AI 辨識連不上`; }
     }
@@ -2407,7 +2538,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
     if (mode === 'AI 辨識') {
       setProgress({ text: '用本機文字辨識交叉檢查…', pct: 0 });
       try {
-        const ocr = await runRxOCR(prep.gray, (p) => setProgress({ text: '用本機文字辨識交叉檢查…', pct: p }));
+        const ocr = (await ocrRxPhoto(prep, null, (lang, p) => setProgress({ text: '用本機文字辨識交叉檢查…', pct: p }))).text;
         drafts = drafts.map((d) => {
           const sn = supportRatio(d.nameEv || d.name, ocr);
           const su = d.useEv ? supportRatio(d.useEv, ocr) : null;
@@ -2511,6 +2642,11 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
           </>
         )}
 
+        {stage === 'crop' && photo && (
+          <CropBox src={photo} rect={crop} onChange={setCrop}
+            onUse={() => recognize(crop)} onWhole={() => recognize(null)} onRetake={() => { setStage('pick'); setPhoto(null); }} />
+        )}
+
         {stage === 'working' && (
           <div className="text-center py-6">
             {photo && <img src={photo} alt="處方箋照片" className="mx-auto max-h-48 rounded-xl mb-4" />}
@@ -2532,7 +2668,7 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
                 <div className="font-black text-gray-800 text-base">{drafts.length ? `辨識到 ${drafts.length} 種藥，請逐項核對` : '沒有辨識到藥品'}</div>
                 <div className="text-gray-500">方式：{meta.mode}</div>
                 {meta.note && <div className="text-amber-700 font-bold">{meta.note}</div>}
-                {serverMode && lastFile.current && <button onClick={() => handleFile({ target: { files: [lastFile.current], value: '' } }, true)} className="mt-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-black text-sm">{/AI/.test(meta.mode) ? '用 AI 再辨識一次' : '辨識得不對？改用 AI 辨識（照片會上傳）'}</button>}
+                {serverMode && prepRef.current && <button onClick={() => recognize(null, true)} className="mt-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-black text-sm">{/AI/.test(meta.mode) ? '用 AI 再辨識一次' : '辨識得不對？改用 AI 辨識（照片會上傳）'}</button>}
               </div>
             </div>
             {zoom && photo && <img src={photo} alt="處方箋照片放大" className="w-full rounded-xl border border-gray-200" onClick={() => setZoom(false)} />}
@@ -3175,7 +3311,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     let text = '';
     try {
       const dbP = serverMode ? loadDrugDB() : Promise.resolve(null);
-      text = await runRxOCR(prep.gray, (p) => setSnap({ busy: true, msg: `本機辨識中… ${Math.round(p * 100)}%` }));
+      text = (await ocrRxPhoto(prep, null, (lang, p) => setSnap({ busy: true, msg: `本機辨識${lang}中… ${Math.round(p * 100)}%` }))).text;
       if (goTo(matchBagLocal(text, inUse, await dbP), '本機辨識')) return;
     } catch (e) {}
     // 2) 認不出來才用 AI
