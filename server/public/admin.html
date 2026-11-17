@@ -61,6 +61,18 @@
   .bar i { display: block; height: 100%; background: #16a34a; }
   .links { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
   .links a { font-size: 13px; font-weight: 700; color: var(--blue); background: var(--blue-soft); padding: 4px 10px; border-radius: 999px; text-decoration: none; }
+  .inv { border-top: 1px solid var(--line); padding: 12px 0 4px; margin-top: 12px; }
+  .inv .code { font-size: 26px; font-weight: 800; letter-spacing: 4px; font-variant-numeric: tabular-nums; }
+  .pill { display:inline-block; font-size: 13px; font-weight: 700; padding: 2px 10px; border-radius: 999px; background: var(--line); color: var(--muted); }
+  .pill.new { background: var(--blue-soft); color: var(--blue); } .pill.used { background: #dcfce7; color: #166534; }
+  #printCard { display: none; }
+  @media print {
+    body > *:not(#printCard) { display: none !important; }
+    #printCard { display: block; width: 9cm; margin: 0 auto; padding: .6cm; border: 1px dashed #999; border-radius: .4cm; font-family: inherit; color: #000; text-align: center; }
+    #printCard h2 { font-size: 20pt; margin: 0 0 .2cm; } #printCard .pc { font-size: 26pt; font-weight: 800; letter-spacing: .25cm; margin: .2cm 0; }
+    #printCard ol { text-align: left; font-size: 11pt; margin: .3cm 0 0; padding-left: .6cm; } #printCard small { font-size: 9pt; color: #444; }
+    #printQr { display: flex; justify-content: center; }
+  }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-weight: 700; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
   @media (max-width: 520px) { .elder-head { flex-direction: column; } .link { flex-direction: column; } }
@@ -89,6 +101,15 @@
       </div>
       <p class="sub" style="margin:8px 0 0">代稱會出現在家屬的通知和 LINE 漏服通知，請用代稱、不要用全名。藥名等資料由各家用自己的家庭密碼加密，連管理者也看不到。</p>
     </div>
+    <div class="card" id="inviteCard">
+      <div class="label" style="margin-top:0">開通碼（邀請新的家庭）</div>
+      <div class="row">
+        <input id="inviteNote" maxlength="20" placeholder="備註，例如：王小姐 11/17（只有你看得到）" style="flex:1">
+        <button class="primary" id="inviteBtn">產生開通碼</button>
+      </div>
+      <p class="sub" style="margin:8px 0 0">一個開通碼開通一個家庭，<span id="inviteDays">7</span> 天內有效、只能用一次。對方掃 QR 碼或點連結就能自己安裝，不用你再新增長輩。備註請不要填全名、病歷號或電話。</p>
+      <div id="invites"></div>
+    </div>
     <div id="requests"></div>
     <div id="lineNote"></div>
     <div id="list"></div>
@@ -96,6 +117,7 @@
   <div id="error"></div>
 </main>
 <div class="toast" id="toast"></div>
+<div id="printCard"><h2>用藥小幫手</h2><div id="printQr"></div><div class="pc" id="printCode"></div><ol><li>用手機相機掃上面的 QR 碼（或打開 <span id="printUrl"></span>，輸入 6 位數開通碼）</li><li>選擇要幫誰記藥，按「開通」</li><li>照畫面指示加到主畫面、開啟通知</li></ol><small>這張卡只能開通一個家庭，請在 <span id="printExp"></span> 前使用。</small></div>
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -121,7 +143,7 @@
     $('app').hidden = true; $('login').hidden = false;
     $('error').innerHTML = msg ? `<div class="err">${esc(msg)}</div>` : '';
   }
-  $('loginBtn').onclick = () => { KEY = $('adminKey').value.trim(); if (!KEY) return; store.set('medcare-admin', KEY); load(); };
+  $('loginBtn').onclick = () => { KEY = $('adminKey').value.trim(); if (!KEY) return; store.set('medcare-admin', KEY); load(); loadInvites(); };
   $('adminKey').onkeydown = (e) => { if (e.key === 'Enter') $('loginBtn').click(); };
 
   function linkBlock(title, url, hint) {
@@ -274,6 +296,44 @@
     loadStatus();
     try { render(await api('/api/admin/elders')); } catch (e) { if (e.message !== '401') $('error').innerHTML = `<div class="err">載入失敗：${esc(e.message)}</div>`; }
   }
+  // ---- 開通碼 ----
+  const INV_TEXT = { new: '還沒用', used: '已開通', expired: '已過期', revoked: '已作廢' };
+  const md = (iso) => { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()}`; };
+  function renderInvites(list) {
+    const box = $('invites'); box.innerHTML = '';
+    list.forEach((v) => {
+      const el = document.createElement('div'); el.className = 'inv';
+      const fresh = v.status === 'new';
+      el.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center"><div><span class="code">${fresh ? esc(v.code) : '<span style="color:var(--muted)">' + esc(v.code) + '</span>'}</span> <span class="pill ${esc(v.status)}">${INV_TEXT[v.status] || esc(v.status)}</span></div><div class="sub" style="margin:0">${esc(v.note || '（沒有備註）')}</div></div>`
+        + `<p class="sub" style="margin:4px 0 0">${md(v.at)} 產生${fresh ? `，${md(v.exp)} 前有效` : v.status === 'used' ? `，${md(v.usedAt)} 開通${v.elderLabel ? `（代稱：${esc(v.elderLabel)}）` : '（這個家庭已刪除）'}` : ''}</p>`
+        + (fresh ? `<div class="row" style="margin-top:8px"><button data-a="qr">QR 碼</button><button data-a="copy">複製連結</button><button data-a="print">列印小卡</button><button data-a="revoke" class="danger">作廢</button></div><div class="qr"></div>` : `<div class="row" style="margin-top:8px"><button data-a="remove">從清單移除</button></div>`);
+      const on = (a, fn) => { const b = el.querySelector(`[data-a=${a}]`); if (b) b.onclick = fn; };
+      on('qr', () => { const q = el.querySelector('.qr'); if (!q.childElementCount && window.QRCode) new QRCode(q, { text: v.link, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M }); q.classList.toggle('show'); });
+      on('copy', () => copy(v.link, '開通連結'));
+      on('print', () => {
+        $('printQr').innerHTML = ''; if (window.QRCode) new QRCode($('printQr'), { text: v.link, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M });
+        $('printCode').textContent = v.code; $('printUrl').textContent = `${location.host}/start`; $('printExp').textContent = md(v.exp);
+        setTimeout(() => window.print(), 150);
+      });
+      on('revoke', async () => { if (!confirm(`作廢開通碼 ${v.code}？作廢後對方就不能用這個碼開通。`)) return; try { await api(`/api/admin/invites/${v.id}`, { method: 'POST', body: JSON.stringify({ action: 'revoke' }) }); toast('已作廢'); loadInvites(); } catch (e) { if (e.message !== '401') toast(e.message); } });
+      on('remove', async () => { try { await api(`/api/admin/invites/${v.id}`, { method: 'POST', body: JSON.stringify({ action: 'remove' }) }); loadInvites(); } catch (e) { if (e.message !== '401') toast(e.message); } });
+      box.appendChild(el);
+    });
+  }
+  async function loadInvites(openId) {
+    try {
+      const j = await api('/api/admin/invites'); $('inviteDays').textContent = j.days; renderInvites(j.invites);
+      if (openId) { const i = j.invites.findIndex((v) => v.id === openId); const b = i >= 0 && $('invites').children[i]?.querySelector('[data-a=qr]'); if (b) b.click(); }
+    } catch (e) { if (e.message !== '401') toast(e.message); }
+  }
+  $('inviteBtn').onclick = async () => {
+    $('inviteBtn').disabled = true;
+    try { const v = await api('/api/admin/invites', { method: 'POST', body: JSON.stringify({ note: $('inviteNote').value.trim() }) }); $('inviteNote').value = ''; toast('已產生開通碼'); loadInvites(v.id); }
+    catch (e) { if (e.message !== '401') toast(e.message); }
+    $('inviteBtn').disabled = false;
+  };
+  $('inviteNote').onkeydown = (e) => { if (e.key === 'Enter') $('inviteBtn').click(); };
+
   $('addBtn').onclick = async () => {
     const label = $('newLabel').value.trim();
     if (!label) { $('newLabel').focus(); return; }
@@ -283,7 +343,7 @@
     $('addBtn').disabled = false;
   };
   $('newLabel').onkeydown = (e) => { if (e.key === 'Enter') $('addBtn').click(); };
-  load();
+  load(); if (KEY) loadInvites();
 })();
 </script>
 </body>

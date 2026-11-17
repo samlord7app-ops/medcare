@@ -19,7 +19,7 @@ const TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 const enabled = !!(URL_ && TOKEN);
 const PREFIX = (process.env.MEDCARE_STORE_PREFIX || 'medcare') + ':';
 // 固定的檔案；另外每位長輩有 e-<id>-store.json、e-<id>-subs.json（從 elders.json 讀出名單）
-const GLOBAL_FILES = ['config.json', 'vapid.json', 'elders.json', 'line.json', 'requests.json', 'store.json', 'subs.json'];
+const GLOBAL_FILES = ['config.json', 'vapid.json', 'elders.json', 'line.json', 'requests.json', 'invites.json', 'store.json', 'subs.json'];
 const okName = (f) => /^[\w.-]+\.json$/.test(f);
 // 給管理頁「系統狀態」看的備份狀況
 const status = { enabled: false, pulledAt: null, pulledFiles: 0, lastOkAt: null, lastErrorAt: null, lastError: '', pending: 0 };

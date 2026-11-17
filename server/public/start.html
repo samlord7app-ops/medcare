@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>開始使用｜用藥小幫手</title>
+<style>
+  :root { --bg:#f7f8fa; --card:#fff; --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --blue:#2563eb; --blue-soft:#eff6ff; --amber:#92400e; --amber-soft:#fffbeb; --red:#b91c1c; --red-soft:#fef2f2; --green:#166534; --green-soft:#f0fdf4; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family: system-ui, -apple-system, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; font-size:18px; line-height:1.6; }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 26px; margin: 8px 0 4px; }
+  h2 { font-size: 21px; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 16px; font-size: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 18px; margin-bottom: 14px; }
+  .big { display:block; width:100%; border:0; border-radius:16px; padding:16px; font-size:20px; font-weight:800; background:var(--blue); color:#fff; text-align:center; text-decoration:none; cursor:pointer; }
+  .big:disabled { background:#cbd5e1; }
+  .choice { display:block; width:100%; text-align:left; border:2px solid var(--line); background:#fff; border-radius:16px; padding:14px 16px; margin-bottom:10px; font-size:19px; font-weight:800; cursor:pointer; color:var(--ink); }
+  .choice small { display:block; font-weight:500; color:var(--muted); font-size:15px; }
+  .choice.on { border-color: var(--blue); background: var(--blue-soft); }
+  input[type=text], input[type=tel] { width:100%; border:2px solid var(--line); border-radius:14px; padding:12px 14px; font-size:20px; }
+  input.code { text-align:center; letter-spacing: 8px; font-size:30px; font-weight:800; }
+  label.f { display:block; font-weight:800; margin: 12px 0 6px; }
+  .note { background: var(--amber-soft); color: var(--amber); border-radius: 14px; padding: 12px 14px; font-size: 16px; }
+  .err { background: var(--red-soft); color: var(--red); border-radius: 14px; padding: 12px 14px; font-weight: 700; }
+  .ok { background: var(--green-soft); color: var(--green); border-radius: 14px; padding: 12px 14px; font-weight: 800; }
+  ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: s; }
+  ol.steps li { counter-increment: s; position: relative; padding: 0 0 14px 46px; }
+  ol.steps li::before { content: counter(s); position:absolute; left:0; top:0; width:34px; height:34px; border-radius:50%; background:var(--ink); color:#fff; font-weight:800; display:flex; align-items:center; justify-content:center; }
+  ol.steps b { display:block; }
+  ol.steps span { color: var(--muted); font-size: 16px; }
+  .qr { display:flex; justify-content:center; padding:14px; background:#fff; border-radius:14px; border:1px solid var(--line); margin-top:10px; }
+  .share { display:inline-block; border:1.5px solid var(--ink); border-radius:6px; padding:0 6px; font-weight:800; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>用藥小幫手</h1>
+  <p class="sub">到時間提醒吃藥，家人也能知道吃了沒。</p>
+
+  <div id="loading" class="card">讀取中…</div>
+
+  <!-- 在 LINE、Facebook 這類 App 裡面打開 -->
+  <div id="inapp" class="card" hidden>
+    <h2>請改用瀏覽器打開</h2>
+    <p>這個畫面是在聊天軟體裡面打開的，這樣裝不起來，也收不到提醒。</p>
+    <ol class="steps">
+      <li><b>按畫面角落的「⋯」或分享圖示</b></li>
+      <li><b>選「用瀏覽器開啟」</b><span>iPhone 會寫「在 Safari 中開啟」，Android 會寫「用 Chrome 開啟」</span></li>
+    </ol>
+    <button class="big" id="copyUrl">複製這個網址</button>
+    <p class="sub" style="margin:10px 0 0">複製後，也可以自己打開 Safari 或 Chrome，貼到網址列。</p>
+  </div>
+
+  <!-- 沒有開通碼，或開通碼不能用 -->
+  <div id="need" class="card" hidden>
+    <h2>請輸入開通碼</h2>
+    <div id="needMsg"></div>
+    <p class="sub">開通碼是 6 位數字，請向提供這個服務的人索取。</p>
+    <input id="code" class="code" type="tel" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" aria-label="6 位數開通碼">
+    <div style="height:12px"></div>
+    <button class="big" id="codeBtn" disabled>下一步</button>
+  </div>
+
+  <!-- 開通：幫誰記藥 -->
+  <div id="form" hidden>
+    <div class="card">
+      <h2>這個 App 要幫誰記藥？</h2>
+      <button class="choice" data-who="family">我的家人<small>例如幫爸爸、媽媽設定吃藥提醒，他們沒吃我會收到通知</small></button>
+      <button class="choice" data-who="self">我自己<small>這支手機到時間會響鈴提醒我吃藥</small></button>
+      <div id="labelBox" hidden>
+        <label class="f" for="label" id="labelText">怎麼稱呼這位家人？</label>
+        <input id="label" type="text" maxlength="20" placeholder="例如：爸爸">
+        <p class="sub" style="margin:6px 0 0">請用稱呼就好，不要填全名。這個稱呼會出現在通知上。</p>
+      </div>
+    </div>
+    <div id="formErr"></div>
+    <button class="big" id="goBtn" disabled>開通</button>
+  </div>
+
+  <!-- 開通完成：安裝步驟 -->
+  <div id="done" hidden>
+    <div class="ok" style="margin-bottom:14px">開通好了！再做下面幾步，把它裝到這支手機。</div>
+    <div class="card">
+      <h2 id="doneTitle">安裝到這支手機</h2>
+      <ol class="steps" id="steps"></ol>
+      <a class="big" id="openBtn" href="#">打開用藥小幫手</a>
+    </div>
+    <div class="card" id="elderCard" hidden>
+      <h2>接著幫<span id="elderName">家人</span>的手機安裝</h2>
+      <ol class="steps">
+        <li><b>在你的手機打開用藥小幫手</b><span>輸入家屬密碼 1234 進到家屬畫面</span></li>
+        <li><b>到「設定 → 家人和裝置」</b><span>按「幫<span id="elderName2">家人</span>的手機安裝」，會出現 QR 碼</span></li>
+        <li><b>用<span id="elderName3">家人</span>的手機掃那個 QR 碼</b><span>你按同意後，那支手機就連上了，到時間會響鈴</span></li>
+      </ol>
+    </div>
+  </div>
+</main>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var show = function (id) { ['loading', 'inapp', 'need', 'form', 'done'].forEach(function (k) { $(k).hidden = k !== id; }); window.scrollTo(0, 0); };
+  var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
+  var ua = navigator.userAgent || '';
+  var isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var isAndroid = /Android/.test(ua);
+  var inLine = /\bLine\//i.test(ua);
+  var inApp = inLine || /FBAN|FBAV|FB_IAB|Instagram|MicroMessenger|KAKAOTALK/i.test(ua);
+  var url = new URL(location.href);
+  var code = (url.searchParams.get('c') || '').trim();
+  var who = '';
+
+  // LINE 裡面：加上 openExternalBrowser=1 重新打開，LINE 會改用手機的瀏覽器
+  if (inLine && !url.searchParams.get('openExternalBrowser')) {
+    url.searchParams.set('openExternalBrowser', '1');
+    location.replace(url.toString());
+    return;
+  }
+  if (inApp) {
+    show('inapp');
+    $('copyUrl').onclick = function () {
+      var clean = new URL(location.href); clean.searchParams.delete('openExternalBrowser');
+      var t = clean.toString();
+      (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { $('copyUrl').textContent = '已複製，請到瀏覽器貼上'; }, function () { prompt('請複製這個網址：', t); });
+    };
+    return;
+  }
+
+  var api = function (path, body) {
+    return fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || '連不上伺服器，請稍後再試'); return j; }); });
+  };
+
+  function askCode(msg, kind) {
+    $('needMsg').innerHTML = msg ? '<div class="' + (kind || 'err') + '" style="margin-bottom:12px">' + esc(msg) + '</div>' : '';
+    show('need');
+  }
+  $('code').oninput = function () { this.value = this.value.replace(/\D/g, '').slice(0, 6); $('codeBtn').disabled = this.value.length !== 6; };
+  $('code').onkeydown = function (e) { if (e.key === 'Enter' && !$('codeBtn').disabled) $('codeBtn').click(); };
+  $('codeBtn').onclick = function () { code = $('code').value; check(); };
+
+  function check() {
+    show('loading');
+    api('/api/invite/check?c=' + encodeURIComponent(code)).then(function (j) {
+      if (j.state === 'new') return show('form');
+      if (j.state === 'done') return finish(j);
+      if (j.state === 'used') return askCode('這個開通碼已經用過了。如果是你自己剛剛開通的，請從主畫面的「用藥小幫手」圖示打開；不是的話，請向提供服務的人要一個新的。');
+      if (j.state === 'expired') return askCode('這個開通碼過期了，請向提供服務的人要一個新的。');
+      if (j.state === 'revoked') return askCode('這個開通碼已經作廢，請向提供服務的人要一個新的。');
+      askCode(code ? '開通碼不對，請再確認一次。' : '', 'err');
+    }).catch(function (e) { askCode(e.message); });
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.choice'), function (b) {
+    b.onclick = function () {
+      who = b.getAttribute('data-who');
+      Array.prototype.forEach.call(document.querySelectorAll('.choice'), function (x) { x.classList.toggle('on', x === b); });
+      $('labelBox').hidden = who !== 'family';
+      $('goBtn').disabled = false;
+    };
+  });
+  $('goBtn').onclick = function () {
+    $('goBtn').disabled = true; $('goBtn').textContent = '開通中…'; $('formErr').innerHTML = '';
+    api('/api/invite/redeem', { c: code, who: who, label: who === 'family' ? $('label').value : '' }).then(finish).catch(function (e) {
+      $('formErr').innerHTML = '<div class="err" style="margin-bottom:12px">' + esc(e.message) + '</div>';
+      $('goBtn').disabled = false; $('goBtn').textContent = '開通';
+    });
+  };
+
+  function finish(j) {
+    var mine = j.who === 'self' ? j.links.elder : j.links.family;
+    var steps;
+    if (isIOS) {
+      steps = [
+        ['按下面的藍色按鈕', '會打開用藥小幫手的畫面'],
+        ['在那個畫面，按 Safari 下方的分享圖示 <span class="share">↑</span>，選「加入主畫面」', '一定要先做這一步，不然收不到提醒'],
+        ['回到手機主畫面，點「用藥小幫手」圖示', '之後都從這個圖示打開'],
+        ['按「開始使用」，再按「開啟手機通知」', '不用設定密碼'],
+      ];
+    } else {
+      steps = [
+        ['按下面的藍色按鈕', '會打開用藥小幫手的畫面'],
+        ['按「開始使用」', '不用設定密碼'],
+        ['按「開啟手機通知」，再把它加到主畫面', isAndroid ? 'Chrome 右上角「⋮」→「加到主畫面」或「安裝應用程式」' : '用電腦的話，可以直接把這一頁加入書籤'],
+      ];
+    }
+    $('steps').innerHTML = steps.map(function (s) { return '<li><b>' + s[0] + '</b><span>' + s[1] + '</span></li>'; }).join('');
+    $('openBtn').href = mine;
+    if (isIOS && !/Safari/.test(ua.replace(/CriOS|FxiOS|EdgiOS/g, ''))) $('doneTitle').textContent = '安裝到這支手機（建議用 Safari 打開）';
+    if (j.who !== 'self') {
+      var name = j.label || '家人';
+      $('elderName').textContent = name; $('elderName2').textContent = name; $('elderName3').textContent = name;
+      $('elderCard').hidden = false;
+    }
+    show('done');
+  }
+
+  if (code) check(); else askCode('', '');
+})();
+</script>
+</body>
+</html>

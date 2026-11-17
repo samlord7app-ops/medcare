@@ -506,7 +506,7 @@ const idb = (() => {
     del: (k) => tx('readwrite', (s) => s.delete(k)).catch(() => undefined),
   };
 })();
-const E2E = { key: null, salt: '' };
+const E2E = { key: null, salt: '', check: '' };
 const deriveKey = async (pass, saltB64) => {
   const base = await crypto.subtle.importKey('raw', te.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64ToBuf(saltB64), iterations: E2E_ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -530,7 +530,7 @@ const tryUnlock = async (pass, e2e) => {
   try {
     const key = await deriveKey(pass, e2e.salt);
     if ((await openWith(key, e2e.check)) !== E2E_CHECK) return false;
-    E2E.key = key; E2E.salt = e2e.salt;
+    E2E.key = key; E2E.salt = e2e.salt; E2E.check = e2e.check;
     await idb.set(nsKey('key'), { salt: e2e.salt, key });
     return true;
   } catch (e) { return false; }
@@ -540,16 +540,71 @@ const newE2E = async (pass) => {
   const key = await deriveKey(pass, salt);
   E2E.key = key; E2E.salt = salt;
   await idb.set(nsKey('key'), { salt, key });
-  return { v: 1, salt, iter: E2E_ITER, check: await sealWith(key, E2E_CHECK) };
+  E2E.check = await sealWith(key, E2E_CHECK);
+  return { v: 1, salt, iter: E2E_ITER, check: E2E.check };
 };
 const loadSavedKey = async (e2e) => {
   const saved = (await idb.get(nsKey('key'))) || (NS ? await idb.get('key') : undefined);
   if (!saved || saved.salt !== e2e.salt) return false;
   try { if ((await openWith(saved.key, e2e.check)) !== E2E_CHECK) return false; } catch (e) { return false; }
-  E2E.key = saved.key; E2E.salt = saved.salt;
+  E2E.key = saved.key; E2E.salt = saved.salt; E2E.check = e2e.check;
   idb.set(nsKey('key'), saved);
   return true;
 };
+
+// ---------- 不用密碼：鑰匙存在手機裡，要給另一支手機時用掃碼交接 ----------
+// 「鑰匙」就是原本家庭密碼的位置：新開通的家庭由手機自己產生一長串亂碼；舊的家庭就是原本那組密碼。
+const rawLs = {
+  get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+const secretName = (key) => `medcare-secret:${String(key).slice(0, 8)}`;
+const getSecret = (key = ACCESS_KEY) => (key ? rawLs.get(secretName(key)) || '' : '');
+const setSecret = (key, v) => { if (key && v) rawLs.set(secretName(key), v); };
+const newSecret = () => bufToB64(crypto.getRandomValues(new Uint8Array(32)));
+// 這支手機連上了哪些人（稱呼只存在這支手機）
+const getProfiles = () => { try { const a = JSON.parse(rawLs.get('medcare-profiles') || '[]'); return Array.isArray(a) ? a.filter((x) => x && x.key) : []; } catch (e) { return []; } };
+const saveProfile = (pf) => {
+  const list = getProfiles();
+  const i = list.findIndex((x) => x.key === pf.key);
+  const next = i >= 0 ? list.map((x, j) => (j === i ? { ...x, ...pf } : x)) : [...list, pf];
+  rawLs.set('medcare-profiles', JSON.stringify(next));
+  return next;
+};
+const switchProfile = (pf, opts = {}) => {
+  rawLs.set('medcare-key', pf.key);
+  const role = pf.role === 'elder' ? 'elder' : 'family';
+  try { if (role === 'family') sessionStorage.setItem('medcare-authed', '1'); if (opts.invite) sessionStorage.setItem('medcare-open-invite', opts.invite); } catch (e) {}
+  const url = `${window.location.origin}/?key=${encodeURIComponent(pf.key)}#${role}`;
+  if (pf.key === ACCESS_KEY) { window.location.hash = `#${role}`; window.location.reload(); } else window.location.href = url;
+};
+// 掃碼交接用的臨時金鑰（ECDH）：鑰匙用它加密後才經過伺服器，伺服器看不懂
+const ecNew = async () => {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']);
+  return { priv: kp.privateKey, pub: bufToB64(await crypto.subtle.exportKey('raw', kp.publicKey)) };
+};
+const ecShared = async (priv, pubB64) => {
+  const pk = await crypto.subtle.importKey('raw', b64ToBuf(pubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  return crypto.subtle.deriveKey({ name: 'ECDH', public: pk }, priv, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+};
+// 兩支手機畫面上要一樣的 4 位數字（確認中間沒有被換成別人的手機）
+const joinSas = async (pubInviter, pubJoiner) => {
+  const a = b64ToBuf(pubInviter); const b = b64ToBuf(pubJoiner);
+  const m = new Uint8Array(a.length + b.length); m.set(a); m.set(b, a.length);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', m));
+  return String((((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0) % 10000).padStart(4, '0');
+};
+const deviceName = () => {
+  const u = navigator.userAgent || '';
+  if (/iPhone/.test(u)) return 'iPhone';
+  if (/iPad/.test(u)) return 'iPad';
+  if (/Android/.test(u)) return ((u.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || 'Android 手機').replace(/ Build.*/, '').trim().slice(0, 30);
+  return /Windows/.test(u) ? 'Windows 電腦' : /Mac/.test(u) ? 'Mac 電腦' : '其他裝置';
+};
+const pubApi = (path, body) => fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+const JOIN_PARAM = (() => { try { return new URL(window.location.href).searchParams.get('join') || ''; } catch (e) { return ''; } })();
+const IS_IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const IS_STANDALONE = typeof window !== 'undefined' && (window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
 
 // 上傳格式：完整資料整包加密放在 enc，另外只留排程需要的欄位（伺服器看得懂、也會改的部分）
 const PLAIN_SETTINGS = ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled', 'ringSec'];
@@ -683,7 +738,12 @@ function useSharedData() {
         if (e2e?.salt && st.data.enc) {
           e2eRef.current = e2e;
           if (await loadSavedKey(e2e)) { if (!cancelled) await finishUnlock(); }
+          else if (getSecret() && await tryUnlock(getSecret(), e2e)) { if (!cancelled) await finishUnlock(); }   // 掃碼加入時拿到的鑰匙
           else if (!cancelled) setMode('needpass');
+        } else if (getSecret()) {
+          // 剛新增的長輩：鑰匙已經在這支手機上，直接設定好，不用再問
+          e2eRef.current = await newE2E(getSecret());
+          if (!cancelled) await finishUnlock();
         } else if (!cancelled) setMode('setpass');
       } catch (e) { if (!cancelled) setMode('local'); }
     })();
@@ -695,6 +755,7 @@ function useSharedData() {
     if (opts.reset || modeRef.current === 'setpass') {
       // 設定新的家庭密碼；reset：忘記密碼時，用這支手機上的資料重新加密、覆蓋伺服器
       e2eRef.current = await newE2E(pass);
+      setSecret(ACCESS_KEY, pass);
       if (opts.reset) {
         const st = pendingRef.current;
         pendingRef.current = { rev: st?.rev || 0, data: null };
@@ -703,9 +764,18 @@ function useSharedData() {
       return true;
     }
     if (!(await tryUnlock(pass, e2eRef.current))) return false;
+    setSecret(ACCESS_KEY, pass);   // 之後這支手機可以直接產生 QR 碼邀請別的手機，不用再問密碼
     await finishUnlock();
     return true;
   }, [finishUnlock]);
+  // 連上後：把這位記到「這支手機連上的人」清單
+  useEffect(() => {
+    if (mode !== 'server' || !ACCESS_KEY) return;
+    const old = getProfiles().find((x) => x.key === ACCESS_KEY);
+    const role = old?.role || (window.location.hash === '#family' || lsGet('medcare-role') === 'family' ? 'family' : 'elder');
+    saveProfile({ key: ACCESS_KEY, role, label: old?.label || '' });
+    api('/api/info').then((r) => r.json()).then((j) => { if (j?.label) saveProfile({ key: ACCESS_KEY, label: j.label }); }).catch(() => {});
+  }, [mode]);
 
   // 伺服器模式：即時接收變更（依序解密，避免舊資料蓋過新資料）
   useEffect(() => {
@@ -4654,7 +4724,8 @@ const WelcomeChooser = ({ onPick }) => {
 };
 
 const FamilyApp = ({ data, update, onExit, serverMode }) => {
-  const [tab, setTab] = useState('home');
+  // 剛新增長輩切換過來：直接到設定頁，「幫長輩的手機安裝」的 QR 碼會自己打開
+  const [tab, setTab] = useState(() => { try { return sessionStorage.getItem('medcare-open-invite') ? 'settings' : 'home'; } catch (e) { return 'home'; } });
   const [editing, setEditing] = useState(null);
   const [rxOpen, setRxOpen] = useState(false);
   const [refilling, setRefilling] = useState(null);
@@ -5148,6 +5219,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
 
         {tab === 'settings' && (
           <>
+            <FamilyHub serverMode={serverMode} toast={showToast} />
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />畫面</h2>
               <div className="grid grid-cols-2 gap-2">
@@ -5333,8 +5405,408 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
 // =========================================================================
 //                                 入口
 // =========================================================================
-// 家庭密碼：用藥資料在手機上加密後才上傳，伺服器看不懂；每支手機第一次使用要輸入一次
+// 掃碼加入：這支手機輸入 6 位數字（或掃 QR 碼），等對方按同意，就拿到鑰匙
+const JoinPanel = ({ initial = '', onCancel, light = false }) => {
+  const [c, setC] = useState(initial);
+  const [name, setName] = useState(() => rawLs.get('medcare-myname') || '');
+  const [st, setSt] = useState({ step: 'enter' });   // enter | waiting | error
+  const [scan, setScan] = useState(false);
+  const [skipIos, setSkipIos] = useState(false);
+  const run = useRef(0);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const canScan = typeof window !== 'undefined' && 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+  const stopScan = () => { try { (streamRef.current?.getTracks() || []).forEach((t) => t.stop()); } catch (e) {} streamRef.current = null; setScan(false); };
+  useEffect(() => () => { run.current += 1; try { (streamRef.current?.getTracks() || []).forEach((t) => t.stop()); } catch (e) {} }, []);
+
+  const start = async (code = c) => {
+    const id = ++run.current;
+    const who = name.trim();
+    if (!who) { setSt({ step: 'enter', error: '請先填你的稱呼，對方才知道是誰要加入' }); return; }
+    setSt({ step: 'waiting', busy: true });
+    try {
+      const ec = await ecNew();
+      const r = await pubApi('/api/join/hello', { c: String(code).trim(), name: who, device: deviceName(), pub: ec.pub });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setSt({ step: 'enter', error: j.error || '連不上，請再試一次' }); return; }
+      rawLs.set('medcare-myname', who);
+      const sas = await joinSas(j.pub, ec.pub);
+      setSt({ step: 'waiting', sas, label: j.label, kind: j.kind });
+      while (run.current === id) {
+        await new Promise((ok) => setTimeout(ok, 2000));
+        if (run.current !== id) return;
+        const w = await pubApi(`/api/join/wait?sid=${encodeURIComponent(j.sid)}&jt=${encodeURIComponent(j.jt)}`).then((x) => x.json()).catch(() => null);
+        if (!w) continue;
+        if (w.error) { setSt({ step: 'error', error: '等太久，代碼失效了。請對方重新產生一次。' }); return; }
+        if (w.state === 'rejected') { setSt({ step: 'error', error: '對方按了「拒絕」。如果是按錯了，請對方重新產生一次。' }); return; }
+        if (w.state === 'approved') {
+          const key = await ecShared(ec.priv, j.pub);
+          const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBuf(w.iv) }, key, b64ToBuf(w.ct));
+          const got = JSON.parse(td.decode(pt));
+          if (!got.key || !got.secret) throw new Error('bad payload');
+          setSecret(got.key, got.secret);
+          const pf = { key: got.key, role: got.role === 'elder' ? 'elder' : 'family', label: got.label || j.label || '' };
+          saveProfile(pf);
+          setSt({ step: 'waiting', done: true, label: pf.label });
+          setTimeout(() => switchProfile(pf), 900);
+          return;
+        }
+      }
+    } catch (e) { setSt({ step: 'error', error: '加入沒有成功，請對方重新產生一次代碼再試。' }); }
+  };
+  useEffect(() => { if (initial && name.trim()) start(initial); }, []); // eslint-disable-line
+
+  const openScan = async () => {
+    try {
+      const det = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      streamRef.current = stream; setScan(true);
+      await new Promise((ok) => setTimeout(ok, 60));
+      const v = videoRef.current; if (!v) { stopScan(); return; }
+      v.srcObject = stream; await v.play().catch(() => {});
+      const loop = async () => {
+        if (!streamRef.current) return;
+        try {
+          if (v.readyState >= 2) {
+            for (const q of await det.detect(v)) {
+              let sid = '';
+              try { sid = new URL(q.rawValue).searchParams.get('join') || ''; } catch (e) {}
+              if (sid) { stopScan(); setC(sid); start(sid); return; }
+            }
+          }
+        } catch (e) {}
+        setTimeout(loop, 250);
+      };
+      loop();
+    } catch (e) { stopScan(); setSt({ step: 'enter', error: '打不開相機，請改用輸入 6 位數字。' }); }
+  };
+
+  const box = light ? 'space-y-3' : 'bg-white text-gray-800 rounded-[1.5rem] p-5 max-w-md w-full space-y-3';
+  // iPhone 還沒加到主畫面：先加，之後在圖示裡輸入數字（Safari 和主畫面圖示的資料是分開的）
+  if (IS_IOS && !IS_STANDALONE && !skipIos && !light) {
+    return (
+      <div className={box}>
+        <p className="text-lg font-black">iPhone 請先把它加到主畫面</p>
+        <ol className="space-y-2 text-gray-700">
+          <li>1. 按 Safari 下方的分享圖示 <b className="inline-block border-2 border-gray-800 rounded px-1.5 leading-tight">↑</b>，選<b>「加入主畫面」</b></li>
+          <li>2. 回到主畫面，點<b>「用藥小幫手」</b>圖示</li>
+          <li>3. 在裡面輸入對方畫面上的 <b>6 位數字</b></li>
+        </ol>
+        <p className="text-sm text-gray-500">先加到主畫面才收得到提醒，而且在這裡做的設定不會帶過去。</p>
+        <button onClick={() => setSkipIos(true)} className="w-full text-sm text-gray-500 underline">不加到主畫面，直接在這裡繼續</button>
+      </div>
+    );
+  }
+  if (st.step === 'waiting') {
+    return (
+      <div className={box}>
+        {st.done ? <p className="text-xl font-black text-green-700 text-center">連上{st.label ? `「${st.label}」` : ''}了，正在打開…</p> : st.busy ? <p className="font-bold text-center">連線中…</p> : (
+          <>
+            <p className="text-lg font-black text-center">請對方在他的手機按「同意」</p>
+            {st.label && <p className="text-center text-gray-600">要連上的是「{st.label}」</p>}
+            <div className="bg-blue-50 rounded-2xl p-4 text-center">
+              <div className="text-sm font-bold text-blue-900">核對數字</div>
+              <div className="text-5xl font-black tracking-widest text-blue-900 my-1" aria-label={`核對數字 ${st.sas}`}>{st.sas}</div>
+              <div className="text-sm text-blue-900">對方的畫面上要是同一組數字</div>
+            </div>
+            <button onClick={() => { run.current += 1; setSt({ step: 'enter' }); }} className="w-full bg-gray-100 text-gray-800 font-bold py-3 rounded-2xl">取消</button>
+          </>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className={box}>
+      {st.error && <div className="bg-red-50 text-red-700 rounded-xl p-3 text-sm font-bold">{st.error}</div>}
+      {scan ? (
+        <div className="space-y-2">
+          <div className="relative rounded-2xl overflow-hidden bg-black"><video ref={videoRef} playsInline muted autoPlay className="w-full block" style={{ maxHeight: '50vh', objectFit: 'cover' }} /></div>
+          <button onClick={stopScan} className="w-full bg-gray-100 text-gray-800 font-bold py-3 rounded-2xl">關閉相機</button>
+        </div>
+      ) : (
+        <>
+          <label className="block"><span className="font-bold text-gray-700">你的稱呼</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={20} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 mt-1" placeholder="例如：女兒小美、媽媽" aria-label="你的稱呼" />
+          </label>
+          {/^\d{0,6}$/.test(c) ? (
+            <label className="block"><span className="font-bold text-gray-700">對方畫面上的 6 位數字</span>
+              <input value={c} onChange={(e) => setC(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 mt-1 text-center text-3xl font-black tracking-widest" placeholder="000000" aria-label="6 位數字" />
+            </label>
+          ) : <p className="text-sm text-gray-600">已經讀到 QR 碼，填好稱呼後按「加入」。</p>}
+          <button onClick={() => start()} disabled={!name.trim() || (/^\d*$/.test(c) && c.length !== 6)} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl text-lg">加入</button>
+          {canScan && <button onClick={openScan} className="w-full bg-blue-50 text-blue-700 font-black py-3 rounded-2xl">📷 改用相機掃 QR 碼</button>}
+          {onCancel && <button onClick={onCancel} className="w-full text-sm text-gray-500 underline">取消</button>}
+        </>
+      )}
+    </div>
+  );
+};
+const JoinScreen = ({ initial, onCancel }) => (
+  <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-6">
+    <UserIcon className="w-14 h-14 mb-3" />
+    <h1 className="text-3xl font-black mb-1 text-center">加入家人的用藥小幫手</h1>
+    <p className="mb-4 text-center opacity-90">不用密碼，對方按同意就連上了</p>
+    <JoinPanel initial={initial} onCancel={onCancel} />
+  </div>
+);
+
+// 產生 QR 碼邀請另一支手機：給自己（換手機、加平板）／給家屬／幫長輩的手機安裝
+const INVITE_TEXT = {
+  self: ['給自己：換手機或再加一台', '用你的另一台裝置掃這個 QR 碼，資料就會帶過去。'],
+  family: ['給家屬：一起看、一起管', '請家人用他的手機掃這個 QR 碼。已經裝好 App 的人，要在 App 的「設定 → 家人和裝置 → 加入另一位家人」裡掃或輸入數字。'],
+  elder: ['幫長輩的手機安裝', '用長輩的手機相機掃這個 QR 碼。裝好後，到時間那支手機會響鈴提醒。'],
+};
+const InviteDialog = ({ kind, label, onClose, toast }) => {
+  const [secret, setSec] = useState(() => getSecret());
+  const [pass, setPass] = useState('');
+  const [remote, setRemote] = useState(false);
+  const [s, setS] = useState({ step: 'init' });   // init | show | hello | done | error
+  const [left, setLeft] = useState(0);
+  const live = useRef(null);   // { sid, ec }
+  const [title, hint] = INVITE_TEXT[kind];
+  const close = () => { const x = live.current; live.current = null; if (x && s.step !== 'done') api(`/api/join/s/${x.sid}`, { method: 'DELETE' }).catch(() => {}); onClose(); };
+  useEffect(() => () => { const x = live.current; live.current = null; if (x) api(`/api/join/s/${x.sid}`, { method: 'DELETE' }).catch(() => {}); }, []);
+
+  // 舊的家庭：這支手機只記得解開後的鑰匙，要交給別的手機得再輸入一次家庭密碼
+  const checkPass = async () => {
+    try {
+      const k = await deriveKey(pass, E2E.salt);
+      if ((await openWith(k, E2E.check)) !== E2E_CHECK) throw new Error('bad');
+      setSecret(ACCESS_KEY, pass); setSec(pass); setS({ step: 'init' });
+    } catch (e) { setS({ step: 'init', error: '家庭密碼不正確，請再試一次' }); }
+  };
+
+  const open = async (isRemote) => {
+    setS({ step: 'init', busy: true });
+    try {
+      const old = live.current; live.current = null;
+      if (old) api(`/api/join/s/${old.sid}`, { method: 'DELETE' }).catch(() => {});
+      const ec = await ecNew();
+      const r = await api('/api/join/new', { method: 'POST', body: JSON.stringify({ kind, pub: ec.pub, role: 'family', remote: !!isRemote }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setS({ step: 'error', error: j.error || '產生不了代碼，請再試一次' }); return; }
+      live.current = { sid: j.sid, ec };
+      setS({ step: 'show', sid: j.sid, code: j.code, exp: j.expiresAt, remote: !!isRemote });
+    } catch (e) { setS({ step: 'error', error: '連不上伺服器，請確認網路後再試' }); }
+  };
+  useEffect(() => { if (secret && s.step === 'init' && !s.busy && !live.current) open(remote); }, [secret]); // eslint-disable-line
+
+  // 等對方掃碼、倒數
+  useEffect(() => {
+    if (s.step !== 'show') return undefined;
+    const t = setInterval(async () => {
+      setLeft(Math.max(0, Math.round((s.exp - Date.now()) / 1000)));
+      if (Date.now() > s.exp) { setS({ step: 'error', error: '時間到了，這個代碼已經失效。' }); live.current = null; return; }
+      const x = live.current; if (!x) return;
+      const j = await api(`/api/join/s/${x.sid}`).then((r) => r.json()).catch(() => null);
+      if (!j || live.current !== x) return;
+      if (j.error) { setS({ step: 'error', error: '這個代碼已經失效。' }); live.current = null; return; }
+      if (j.state === 'hello' && j.hello) setS({ step: 'hello', hello: j.hello, sas: await joinSas(x.ec.pub, j.hello.pub) });
+    }, 2000);
+    setLeft(Math.max(0, Math.round((s.exp - Date.now()) / 1000)));
+    return () => clearInterval(t);
+  }, [s.step, s.exp]);
+
+  const answer = async (ok) => {
+    const x = live.current; if (!x) return;
+    try {
+      let body = { ok: false };
+      if (ok) {
+        const key = await ecShared(x.ec.priv, s.hello.pub);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const role = kind === 'elder' ? 'elder' : 'family';
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify({ key: ACCESS_KEY, secret, role, label: label || '' })));
+        body = { ok: true, iv: bufToB64(iv), ct: bufToB64(ct) };
+      }
+      const r = await api(`/api/join/s/${x.sid}`, { method: 'POST', body: JSON.stringify(body) });
+      if (!r.ok) throw new Error('fail');
+      live.current = null;
+      setS(ok ? { step: 'done', name: s.hello.name } : { step: 'error', error: '已拒絕，對方沒有連上。' });
+    } catch (e) { setS({ step: 'error', error: '沒有送出去，請重新產生一次。' }); }
+  };
+
+  const link = s.sid ? `${window.location.origin}/?join=${s.sid}` : '';
+  const copy = async () => { try { await navigator.clipboard.writeText(link); toast?.('已複製連結'); } catch (e) { window.prompt('請手動複製：', link); } };
+  return (
+    <div className="fixed inset-0 z-[70] bg-slate-900/70 flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-label={title}>
+      <div className="bg-white w-full sm:max-w-md rounded-t-[2rem] sm:rounded-[2rem] p-5 max-h-[94vh] overflow-y-auto space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="text-xl font-black text-gray-900">{kind === 'elder' && label ? `幫「${label}」的手機安裝` : title}</h2>
+          <button onClick={close} className="p-2 rounded-xl bg-gray-100 shrink-0" aria-label="關閉"><XIcon className="w-6 h-6" /></button>
+        </div>
+        {!secret ? (
+          <>
+            <p className="text-gray-700">這個家庭原本是用家庭密碼。請再輸入一次，之後這支手機就能直接產生 QR 碼，別的手機<b>不用再輸入密碼</b>。</p>
+            {s.error && <div className="bg-red-50 text-red-700 rounded-xl p-3 text-sm font-bold">{s.error}</div>}
+            <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && pass && checkPass()} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="家庭密碼" aria-label="家庭密碼" autoComplete="current-password" />
+            <button onClick={checkPass} disabled={!pass} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl">確認</button>
+          </>
+        ) : s.step === 'show' ? (
+          <>
+            <p className="text-gray-700">{hint}</p>
+            <div className="flex justify-center"><QrSvg text={link} className="w-56 h-56" /></div>
+            <div className="text-center">
+              <div className="text-sm font-bold text-gray-500">掃不到時，請對方輸入這 6 位數字</div>
+              <div className="text-4xl font-black tracking-widest text-gray-900">{s.code}</div>
+              <div className="text-sm text-gray-500">{s.remote ? '24 小時內有效' : `還有 ${Math.floor(left / 60)} 分 ${String(left % 60).padStart(2, '0')} 秒`}・只能用一次</div>
+            </div>
+            {s.remote
+              ? <button onClick={copy} className="w-full bg-blue-600 text-white font-black py-3 rounded-2xl">複製連結，傳給對方</button>
+              : <button onClick={() => { setRemote(true); open(true); }} className="w-full bg-gray-100 text-gray-800 font-bold py-3 rounded-2xl">對方不在身邊？改用連結（24 小時有效）</button>}
+            <p className="text-sm bg-amber-50 text-amber-900 rounded-xl p-3">對方掃了之後，這裡會問你要不要同意。QR 碼和數字只給要加入的人，不要截圖傳到群組。</p>
+          </>
+        ) : s.step === 'hello' ? (
+          <>
+            <p className="text-lg font-black text-gray-900">「{s.hello.name}」的 {s.hello.device || '手機'} 想{kind === 'elder' ? `設成${label ? `「${label}」` : '長輩'}的提醒手機` : kind === 'self' ? '成為你的另一台裝置' : `一起管${label ? `「${label}」的` : ''}用藥`}</p>
+            <div className="bg-blue-50 rounded-2xl p-4 text-center">
+              <div className="text-sm font-bold text-blue-900">對方畫面上的數字是這一組嗎？</div>
+              <div className="text-5xl font-black tracking-widest text-blue-900 my-1">{s.sas}</div>
+              <div className="text-sm text-blue-900">不一樣，或不認識這支手機，請按拒絕</div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => answer(false)} className="bg-gray-100 text-gray-800 font-black py-4 rounded-2xl">拒絕</button>
+              <button onClick={() => answer(true)} className="bg-blue-600 text-white font-black py-4 rounded-2xl">數字一樣，同意</button>
+            </div>
+          </>
+        ) : s.step === 'done' ? (
+          <>
+            <p className="text-xl font-black text-green-700 text-center py-4">「{s.name}」連上了</p>
+            <button onClick={close} className="w-full bg-blue-600 text-white font-black py-3 rounded-2xl">完成</button>
+          </>
+        ) : s.step === 'error' ? (
+          <>
+            <div className="bg-red-50 text-red-700 rounded-xl p-3 font-bold">{s.error}</div>
+            <button onClick={() => open(false)} className="w-full bg-blue-600 text-white font-black py-3 rounded-2xl">重新產生</button>
+          </>
+        ) : <p className="text-center font-bold py-6">準備中…</p>}
+      </div>
+    </div>
+  );
+};
+
+// 設定頁的「家人和裝置」：切換這支手機連上的人、產生三種 QR 碼、新增長輩、加入另一位家人
+const FamilyHub = ({ serverMode, toast }) => {
+  const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
+  const input = 'w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 focus:border-blue-500 outline-none mt-1';
+  const [profiles, setProfiles] = useState(getProfiles);
+  const [invite, setInvite] = useState(() => { try { const k = sessionStorage.getItem('medcare-open-invite'); sessionStorage.removeItem('medcare-open-invite'); return k || ''; } catch (e) { return ''; } });
+  const [adding, setAdding] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [newLabel, setNewLabel] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setProfiles(getProfiles()), 1500); return () => clearTimeout(t); }, []);
+  if (!serverMode || !ACCESS_KEY) return null;
+  const me = profiles.find((x) => x.key === ACCESS_KEY);
+  const label = me?.label || '';
+  const addElder = async () => {
+    const name = newLabel.trim(); if (!name) return;
+    setBusy(true);
+    try {
+      const r = await api('/api/family/add', { method: 'POST', body: JSON.stringify({ label: name }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast?.(j.error || '新增沒有成功'); setBusy(false); return; }
+      setSecret(j.key, newSecret());
+      const pf = { key: j.key, label: j.label, role: 'family' };
+      saveProfile(pf);
+      switchProfile(pf, { invite: 'elder' });
+    } catch (e) { toast?.('連不上伺服器，請再試一次'); setBusy(false); }
+  };
+  const btn = 'rounded-2xl p-3 text-left border-2 border-gray-200 bg-white active:scale-[0.98] transition-all';
+  return (
+    <div className={`${card} space-y-3`}>
+      <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />家人和裝置</h2>
+      <p className="text-sm text-gray-600">不用密碼：產生 QR 碼給對方掃，你按同意就連上了。</p>
+      {profiles.length > 1 && (
+        <div className="space-y-1.5">
+          <div className="text-sm font-black text-gray-700">這支手機連上的人</div>
+          {profiles.map((x) => (
+            <div key={x.key} className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 ${x.key === ACCESS_KEY ? 'bg-blue-50' : 'bg-gray-50'}`}>
+              <div className="font-bold text-gray-900">{x.label || '（沒有稱呼）'}<span className="text-xs font-bold text-gray-500 ml-2">{x.role === 'elder' ? '這支是提醒手機' : '幫忙管'}</span></div>
+              {x.key === ACCESS_KEY ? <span className="text-sm font-black text-blue-700">目前</span> : <button onClick={() => switchProfile(x)} className="px-3 py-1.5 rounded-lg bg-white border border-gray-300 font-bold text-sm">切換</button>}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-2">
+        <button onClick={() => setInvite('elder')} className={btn}><div className="font-black text-gray-900">幫{label ? `「${label}」` : '長輩'}的手機安裝</div><div className="text-xs text-gray-600 mt-0.5">把長輩的手機設成提醒手機，到時間會響鈴</div></button>
+        <button onClick={() => setInvite('family')} className={btn}><div className="font-black text-gray-900">給家屬</div><div className="text-xs text-gray-600 mt-0.5">邀請另一位家人一起看、一起管{label ? `「${label}」的藥` : ''}</div></button>
+        <button onClick={() => setInvite('self')} className={btn}><div className="font-black text-gray-900">給自己</div><div className="text-xs text-gray-600 mt-0.5">換手機，或再加一台平板</div></button>
+        <button onClick={() => setAdding(!adding)} className={btn}><div className="font-black text-gray-900">新增長輩</div><div className="text-xs text-gray-600 mt-0.5">在同一個家庭再加一位（最多 6 位），不用開通碼</div></button>
+        {adding && (
+          <div className="rounded-2xl bg-blue-50 p-3 space-y-2">
+            <label className="block"><span className="font-bold text-gray-700 text-sm">怎麼稱呼這位長輩？（不要填全名）</span>
+              <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} maxLength={20} className={input} placeholder="例如：媽媽、阿嬤" aria-label="新長輩的稱呼" />
+            </label>
+            <button onClick={addElder} disabled={busy || !newLabel.trim()} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl">{busy ? '新增中…' : '新增，接著幫他的手機安裝'}</button>
+          </div>
+        )}
+        <button onClick={() => setJoining(true)} className={btn}><div className="font-black text-gray-900">加入另一位家人</div><div className="text-xs text-gray-600 mt-0.5">對方給你 QR 碼或 6 位數字時，從這裡加入</div></button>
+      </div>
+      {invite && <InviteDialog kind={invite} label={label} toast={toast} onClose={() => { setInvite(''); setProfiles(getProfiles()); }} />}
+      {joining && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/70 flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-label="加入另一位家人">
+          <div className="bg-white w-full sm:max-w-md rounded-t-[2rem] sm:rounded-[2rem] p-5 max-h-[94vh] overflow-y-auto space-y-3">
+            <h2 className="text-xl font-black text-gray-900">加入另一位家人</h2>
+            <JoinPanel light onCancel={() => setJoining(false)} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// =========================================================================
+// 第一次使用／這支手機還沒連上：預設不用密碼（鑰匙由手機產生、用掃碼交接）；舊的家庭密碼方式還留著
 const PassGate = ({ mode, unlock }) => {
+  const first = mode === 'setpass';
+  const [legacy, setLegacy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [skipIos, setSkipIos] = useState(false);
+  const quickStart = async () => { setStarting(true); const sec = newSecret(); const ok = await unlock(sec).catch(() => false); if (!ok) setStarting(false); };
+  if (first && !legacy) {
+    const needHome = IS_IOS && !IS_STANDALONE && !skipIos;
+    return (
+      <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-8">
+        <LockIcon className="w-16 h-16 mb-4" />
+        <h1 className="text-3xl font-black mb-3 text-center">開始使用</h1>
+        <div className="bg-white text-gray-800 rounded-[1.5rem] p-5 max-w-md w-full space-y-3">
+          {needHome ? (
+            <>
+              <p className="text-lg font-black">iPhone 請先把它加到主畫面</p>
+              <ol className="space-y-2 text-gray-700">
+                <li>1. 按 Safari 下方的分享圖示 <b className="inline-block border-2 border-gray-800 rounded px-1.5 leading-tight">↑</b>，選<b>「加入主畫面」</b></li>
+                <li>2. 回到主畫面，點<b>「用藥小幫手」</b>圖示，再按「開始使用」</li>
+              </ol>
+              <p className="text-sm text-gray-500">先加到主畫面才收得到提醒，而且在這裡做的設定不會帶過去。</p>
+              <button onClick={() => setSkipIos(true)} className="w-full text-sm text-gray-500 underline">不加到主畫面，直接在這裡繼續</button>
+            </>
+          ) : (
+            <>
+              <p className="font-bold">不用設定密碼。藥名、劑量、紀錄會在這支手機上加密才傳到雲端，雲端只看得到「幾點提醒、吃了沒」。</p>
+              <p className="text-sm text-gray-700">鑰匙存在這支手機裡。之後要讓家人或長輩的手機連上，到「設定 → 家人和裝置」產生 QR 碼給對方掃。</p>
+              <p className="text-xs text-gray-500">按「開始使用」即表示您已閱讀並同意<a href="/privacy" target="_blank" rel="noopener" className="text-blue-600 underline">隱私說明與免責聲明</a>。</p>
+              <button onClick={quickStart} disabled={starting} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-4 rounded-2xl text-lg">{starting ? '準備中…' : '開始使用'}</button>
+              <button onClick={() => setLegacy(true)} className="w-full text-sm text-gray-500 underline">改用家庭密碼（舊的方式）</button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+  if (!first && !legacy) {
+    return (
+      <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-6">
+        <LockIcon className="w-14 h-14 mb-3" />
+        <h1 className="text-3xl font-black mb-1 text-center">這支手機還沒連上</h1>
+        <p className="mb-4 text-center opacity-90">請已經在用的家人到「設定 → 家人和裝置」產生 QR 碼</p>
+        <JoinPanel />
+        <button onClick={() => setLegacy(true)} className="mt-4 text-sm underline opacity-90">我有家庭密碼，改用密碼</button>
+      </div>
+    );
+  }
+  return <PassGateLegacy mode={mode} unlock={unlock} onBack={() => setLegacy(false)} />;
+};
+const PassGateLegacy = ({ mode, unlock, onBack }) => {
   const first = mode === 'setpass';
   const [pass, setPass] = useState('');
   const [pass2, setPass2] = useState('');
@@ -5379,6 +5851,7 @@ const PassGate = ({ mode, unlock }) => {
         {!first && (
           <button onClick={() => { setReset(!reset); setError(''); }} className="w-full text-sm text-gray-500 underline">{reset ? '我想起來了，回去輸入密碼' : '忘記家庭密碼？'}</button>
         )}
+        {onBack && <button onClick={onBack} className="w-full text-sm text-gray-500 underline">{first ? '回上一頁，不用密碼開始' : '回上一頁，改用 QR 碼或 6 位數字加入'}</button>}
       </div>
     </div>
   );
@@ -5398,9 +5871,12 @@ const KeyGate = () => {
   return (
     <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-8">
       <LockIcon className="w-16 h-16 mb-4" />
-      <h1 className="text-3xl font-black mb-3 text-center">需要連線碼</h1>
+      <h1 className="text-3xl font-black mb-3 text-center">加入家人，或開通新的家庭</h1>
       <div className="bg-white text-gray-800 rounded-[1.5rem] p-5 max-w-md w-full space-y-3">
-        <p className="font-bold">這支手機還沒拿到伺服器的存取碼，所以連不上。</p>
+        <p className="font-bold">這支手機還沒連上任何人。</p>
+        <p className="text-sm text-gray-700">家人給你 QR 碼或 6 位數字時，在下面加入；要建立新的家庭，請向提供服務的人拿開通碼，到 <a href="/start" className="text-blue-600 underline font-bold">開通頁</a> 輸入。</p>
+        <JoinPanel light />
+        <p className="text-sm text-gray-500 pt-2 border-t border-gray-200">舊的方式：</p>
         <ol className="text-sm space-y-1 text-gray-700">
           <li>1. 用家人傳給你的<b>完整連結</b>（含 ?key=…）在這支手機打開一次</li>
           <li>2. iPhone 要在<b>那個畫面</b>按「分享 → 加入主畫面」，舊的主畫面圖示請先刪掉</li>
@@ -5447,7 +5923,10 @@ export default function App() {
     return lsGet('medcare-role') === 'family' ? 'family' : 'elder';
   })();
   const [mode, setMode] = useState(initial);
-  const [authed, setAuthed] = useState(false);
+  // 從「家人和裝置」切換過來的：已經在家屬畫面確認過了，不用再輸入家屬密碼
+  const [preAuthed] = useState(() => { try { const v = sessionStorage.getItem('medcare-authed') === '1'; sessionStorage.removeItem('medcare-authed'); return v && initial === 'family'; } catch (e) { return false; } });
+  const [authed, setAuthed] = useState(preAuthed);
+  const [joinOff, setJoinOff] = useState(false);
   useEffect(() => { if (serverMode) registerSW(); }, [serverMode]);   // 讓手機可「加入主畫面」
   // 加入主畫面時，讓主畫面圖示也帶著存取碼和角色（iPhone 主畫面 App 和 Safari 的資料是分開的）
   useEffect(() => {
@@ -5457,7 +5936,7 @@ export default function App() {
       if (link) link.setAttribute('href', `manifest.webmanifest?key=${encodeURIComponent(ACCESS_KEY)}&role=${mode}`);
     } catch (e) {}
   }, [serverMode, mode]);
-  const [showAuth, setShowAuth] = useState(initial === 'family');
+  const [showAuth, setShowAuth] = useState(initial === 'family' && !preAuthed);
   // 網址 #pro=代碼.金鑰：專業人員掃了個案的 QR 碼 → 專業協助設定版（不需要個案的存取碼）
   const [proHash] = useState(() => { try { return parseAssistHash(); } catch (e) { return null; } });
   // 第一次打開（沒有指定角色、這支手機也沒用過）：先選怎麼使用
@@ -5479,6 +5958,8 @@ export default function App() {
   };
 
   if (proHash) return <><ProApp assist={proHash} /><ZoomHost /></>;
+  // 掃了家人的 QR 碼（網址帶 ?join=…）：先加入
+  if (JOIN_PARAM && !joinOff) return <JoinScreen initial={JOIN_PARAM} onCancel={() => { setJoinOff(true); try { window.history.replaceState(null, '', window.location.pathname + window.location.hash); } catch (e) {} }} />;
   if (syncMode === 'needkey') return <KeyGate />;
   if (syncMode === 'needpass' || syncMode === 'setpass') return <PassGate mode={syncMode} unlock={unlock} />;
   if (proHash) return <><ProApp assist={proHash} /><ZoomHost /></>;

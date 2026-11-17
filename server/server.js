@@ -215,6 +215,13 @@ const saveLine = () => writeJSON('line.json', lineUsers);
 // 管理者的 LINE：在管理頁看「管理者 LINE 綁定碼」，用 LINE 傳「綁定管理者 綁定碼」後，有新申請會用 LINE 通知
 let requests = readJSON('requests.json', []);
 const saveRequests = () => writeJSON('requests.json', requests);
+// 開通碼（邀請制）：管理者產生，一碼開通一個新的家庭；7 天內有效、只能用一次
+let invites = readJSON('invites.json', []);
+const saveInvites = () => writeJSON('invites.json', invites);
+const INVITE_DAYS = 7;
+const FAMILY_MAX = 6;   // 一個家庭（一個開通碼）最多幾位
+const INVITE_REOPEN_MS = 60 * 60000;   // 開通後 1 小時內，同一個連結可以再看一次安裝畫面（iPhone 從 Safari 換到主畫面圖示時會用到）
+const inviteState = (v) => (v.status === 'new' && Date.now() > new Date(v.exp).getTime() ? 'expired' : v.status);
 if (!fileCfg.adminLineCode) { fileCfg.adminLineCode = String(crypto.randomInt(10000000, 100000000)); writeJSON('config.json', fileCfg); }
 if (!Array.isArray(fileCfg.adminLineUsers)) fileCfg.adminLineUsers = [];
 const saveAdminLine = () => writeJSON('config.json', fileCfg);
@@ -917,6 +924,68 @@ async function assistDel(sid) {
   assists.delete(sid);
   if (storage.enabled) { try { await storage.kvDel('assist:' + sid); } catch (e) {} }
 }
+// ---------- 掃碼加入（不用密碼）：邀請的手機開一個一次性代碼，對方掃碼或輸入 6 位數字，邀請的人按同意 ----------
+// 兩支手機各產生一組臨時金鑰（ECDH），鑰匙用它加密後才經過伺服器；伺服器只轉交，看不懂內容。
+// 兩邊畫面會顯示同一組 4 位數字，讓邀請的人核對是不是同一支手機。
+const JOIN_MS = 10 * 60000;
+const JOIN_REMOTE_MS = 24 * 3600000;
+const joins = new Map();
+function joinSweep() { const now = Date.now(); for (const [k, a] of joins) if (a.expires < now) joins.delete(k); }
+async function joinGet(sid) {
+  joinSweep();
+  if (storage.enabled) {
+    try { const a = await storage.kvGet('join:' + sid); if (a && a.expires >= Date.now()) { joins.set(sid, a); return a; } if (a === null) { joins.delete(sid); return null; } }
+    catch (e) { console.warn('加入代碼讀取失敗（改用記憶體）', e.message); }
+  }
+  return joins.get(sid) || null;
+}
+async function joinPut(a) {
+  joins.set(a.sid, a);
+  if (storage.enabled) {
+    try { await storage.kvSet('join:' + a.sid, a, a.expires - Date.now()); await storage.kvSet('joincode:' + a.code, { sid: a.sid }, a.expires - Date.now()); }
+    catch (e) { console.warn('加入代碼儲存失敗（只存在記憶體）', e.message); }
+  }
+}
+async function joinDel(a) {
+  joins.delete(a.sid);
+  if (storage.enabled) { try { await storage.kvDel('join:' + a.sid); await storage.kvDel('joincode:' + a.code); } catch (e) {} }
+}
+async function joinFind(c) {
+  const k = String(c || '').trim();
+  if (/^[A-Za-z0-9_-]{16,64}$/.test(k)) return joinGet(k);
+  if (!/^\d{6}$/.test(k)) return null;
+  joinSweep();
+  for (const a of joins.values()) if (a.code === k) return a;
+  if (storage.enabled) { try { const r = await storage.kvGet('joincode:' + k); if (r?.sid) return joinGet(r.sid); } catch (e) {} }
+  return null;
+}
+const cleanShort = (v, n) => String(v || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
+const okPub = (v) => typeof v === 'string' && /^[A-Za-z0-9+/=_-]{60,200}$/.test(v);
+async function handleJoinPublic(req, res, p) {
+  const ip = clientIp(req);
+  if (inviteBlocked(ip)) return send(res, 429, { error: '試太多次了，請 1 小時後再試' });
+  if (p === '/api/join/hello' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const a = await joinFind(body.c);
+    if (!a) { inviteFail(ip); return send(res, 404, { error: '代碼不對或已經失效，請對方重新產生一次' }); }
+    if (a.state !== 'open') return send(res, 409, { error: '這個代碼已經有別的手機在用了，請對方重新產生一次' });
+    if (!okPub(body.pub)) return send(res, 400, { error: '這支手機的瀏覽器太舊，沒辦法加入' });
+    a.state = 'hello'; a.jt = randKey() + randKey();
+    a.hello = { name: cleanShort(body.name, 20) || '沒有填稱呼', device: cleanShort(body.device, 40), pub: body.pub, at: Date.now() };
+    await joinPut(a);
+    const T = tenants.get(a.tenant);
+    return send(res, 200, { sid: a.sid, jt: a.jt, kind: a.kind, role: a.role, pub: a.pub, label: T ? label(T) : '', expiresAt: a.expires });
+  }
+  if (p === '/api/join/wait' && req.method === 'GET') {
+    const q = new URL(req.url, 'http://x').searchParams;
+    const a = await joinGet(q.get('sid') || '');
+    if (!a || !safeEq(a.jt, q.get('jt'))) return send(res, 404, { error: '這個代碼已經失效，請對方重新產生一次' });
+    if (a.state === 'approved') { await joinDel(a); return send(res, 200, { state: 'approved', ct: a.ct, iv: a.iv }); }
+    if (a.state === 'rejected') { await joinDel(a); return send(res, 200, { state: 'rejected' }); }
+    return send(res, 200, { state: 'waiting', expiresAt: a.expires });
+  }
+  return send(res, 405, { error: '不支援的方法' });
+}
 // 找不到代碼時說清楚原因（伺服器剛重開 → 不是時間到）
 const assistGone = () => ({ error: (!storage.enabled && Date.now() - BOOT_AT < ASSIST_SCAN_MS) ? '伺服器剛重新啟動，這個 QR 碼不見了，請個案關掉再按一次「請專業人員協助設定」' : '這個 QR 碼已經失效（超過時間、已取消或已經用過），請個案關掉再按一次「請專業人員協助設定」' });
 async function handleAssistPublic(req, res, sid, sub) {
@@ -1003,6 +1072,36 @@ function elderSummary(T, base) {
     elderOnline: Date.now() - (T.presence.elderAt || 0) < 60000,
   };
 }
+function createInvite(note) {
+  let code;
+  do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while (invites.some((v) => v.code === code && inviteState(v) === 'new'));
+  const now = Date.now();
+  const v = { id: randKey(), token: randKey() + randKey(), code, note: cleanLabel(note), at: new Date(now).toISOString(), exp: new Date(now + INVITE_DAYS * 864e5).toISOString(), status: 'new' };
+  invites.unshift(v);
+  invites = invites.slice(0, 500);
+  saveInvites();
+  return v;
+}
+const inviteSummary = (v, base) => ({
+  id: v.id, code: v.code, note: v.note || '', at: v.at, exp: v.exp, status: inviteState(v), usedAt: v.usedAt || '',
+  elderId: v.elderId || '', elderLabel: v.elderId && tenants.get(v.elderId) ? label(tenants.get(v.elderId)) : '',
+  link: `${base}/start?c=${encodeURIComponent(v.token)}`,
+});
+// 用連結上的長代碼找（任何狀態），或用 6 位數字找（只找還沒用的）
+const findInvite = (c) => {
+  const k = String(c || '').trim();
+  if (!k) return null;
+  return invites.find((v) => safeEq(v.token, k)) || (/^\d{6}$/.test(k) ? invites.find((v) => v.code === k && inviteState(v) === 'new') : null) || null;
+};
+// 猜開通碼的防護：同一個來源 1 小時最多猜錯 10 次
+const inviteFails = new Map();
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim() || 'unknown';
+const inviteBlocked = (ip) => { const f = inviteFails.get(ip); return !!f && Date.now() - f.t < 3600000 && f.n >= 10; };
+const inviteFail = (ip) => {
+  const f = inviteFails.get(ip);
+  if (!f || Date.now() - f.t >= 3600000) inviteFails.set(ip, { n: 1, t: Date.now() }); else f.n += 1;
+  if (inviteFails.size > 5000) inviteFails.clear();
+};
 const cleanLabel = (v) => String(v || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20);
 function createElder(lbl) {
   const meta = {
@@ -1073,6 +1172,7 @@ function serveStatic(req, res, pathname, url) {
     } catch (e) { /* 讀不到就照一般檔案處理 */ }
   }
   if (pathname === '/admin') pathname = '/admin.html';
+  if (pathname === '/start') pathname = '/start.html';
   if (pathname === '/share') pathname = '/share.html';
   const rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
   const file = path.join(PUBLIC_DIR, rel);
@@ -1085,6 +1185,38 @@ function serveStatic(req, res, pathname, url) {
     return;
   }
   res.writeHead(404); res.end('Not found');
+}
+
+async function handleInvitePublic(req, res, p) {
+  const ip = clientIp(req);
+  if (inviteBlocked(ip)) return send(res, 429, { error: '試太多次了，請 1 小時後再試，或向管理者確認開通碼' });
+  const base = baseUrl(req);
+  const reopen = (v) => v.status === 'used' && v.elderId && tenants.get(v.elderId) && Date.now() - new Date(v.usedAt).getTime() < INVITE_REOPEN_MS;
+  const links = (v) => { const s2 = elderSummary(tenants.get(v.elderId), base); return { links: s2.links, label: s2.label, who: v.who || 'family' }; };
+  if (p === '/api/invite/check' && req.method === 'GET') {
+    const c = new URL(req.url, 'http://x').searchParams.get('c');
+    const v = findInvite(c);
+    if (!v) { if (c) inviteFail(ip); return send(res, 200, { state: 'none' }); }
+    const st = inviteState(v);
+    // 用過的碼：只有用連結上的長代碼、而且剛開通不久，才再給一次連結
+    if (st === 'used' && safeEq(v.token, String(c).trim()) && reopen(v)) return send(res, 200, { state: 'done', ...links(v) });
+    return send(res, 200, { state: st, days: INVITE_DAYS });
+  }
+  if (p === '/api/invite/redeem' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const v = findInvite(body.c);
+    if (!v) { inviteFail(ip); return send(res, 404, { error: '開通碼不對，請再確認一次' }); }
+    const st = inviteState(v);
+    if (st === 'used' && safeEq(v.token, String(body.c).trim()) && reopen(v)) return send(res, 200, { state: 'done', ...links(v) });
+    if (st !== 'new') return send(res, 410, { error: st === 'used' ? '這個開通碼已經用過了，請向管理者要一個新的' : st === 'expired' ? '這個開通碼過期了，請向管理者要一個新的' : '這個開通碼已經作廢，請向管理者要一個新的' });
+    const who = body.who === 'self' ? 'self' : 'family';
+    const T = createElder(cleanLabel(body.label) || (who === 'self' ? '我的用藥' : ''));
+    v.status = 'used'; v.usedAt = new Date().toISOString(); v.elderId = T.meta.id; v.who = who;
+    saveInvites();
+    console.log(`開通碼：開通了「${label(T)}」`);
+    return send(res, 200, { state: 'done', ...links(v) });
+  }
+  return send(res, 405, { error: '不支援的方法' });
 }
 
 const baseUrl = (req) => cfg.publicUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
@@ -1101,6 +1233,31 @@ async function handleAdmin(req, res, p) {
     });
   }
   if (p === '/api/admin/status' && req.method === 'GET') return send(res, 200, await systemStatus());
+  if (p === '/api/admin/invites' && req.method === 'GET') return send(res, 200, { invites: invites.slice(0, 200).map((v) => inviteSummary(v, base)), days: INVITE_DAYS });
+  if (p === '/api/admin/invites' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    if (invites.filter((v) => inviteState(v) === 'new').length >= 100) return send(res, 400, { error: '還沒用的開通碼太多了（上限 100 個），請先作廢用不到的' });
+    const v = createInvite(body.note);
+    console.log('管理：產生開通碼');
+    return send(res, 200, inviteSummary(v, base));
+  }
+  const iv = p.match(/^\/api\/admin\/invites\/([\w-]+)$/);
+  if (iv && req.method === 'POST') {
+    const v = invites.find((x) => x.id === iv[1]);
+    if (!v) return send(res, 404, { error: '找不到這個開通碼' });
+    const body = await readJsonBody(req);
+    if (body.action === 'revoke') {
+      if (inviteState(v) !== 'new') return send(res, 400, { error: '這個開通碼已經用過或過期了，不能作廢' });
+      v.status = 'revoked'; v.doneAt = new Date().toISOString(); saveInvites();
+      return send(res, 200, inviteSummary(v, base));
+    }
+    if (body.action === 'remove') {
+      if (inviteState(v) === 'new') return send(res, 400, { error: '還沒用的開通碼請先作廢' });
+      invites = invites.filter((x) => x.id !== v.id); saveInvites();
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 400, { error: '不認得的動作' });
+  }
   if (p === '/api/admin/elders' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const T = createElder(body.label);
@@ -1265,6 +1422,9 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, res, p);
+    // 開通碼（公開，不用存取碼）：查狀態、開通一個新的家庭
+    if (p === '/api/invite/check' || p === '/api/invite/redeem') return await handleInvitePublic(req, res, p);
+    if (p === '/api/join/hello' || p === '/api/join/wait') return await handleJoinPublic(req, res, p);
     // 專業人員協助設定：專業人員的手機沒有存取碼，靠一次性的協助代碼（sid）
     const am = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})(\/[a-z]+)?$/);
     if (am && (am[2] === '/status' || am[2] === '/payload' || am[2] === '/parse' || am[2] === '/ocr')) return await handleAssistPublic(req, res, am[1], am[2]);
@@ -1347,6 +1507,52 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const c = ackCall(T, body.callId || null, false);
       return send(res, 200, { ok: !!c });
+    }
+    // 掃碼加入：邀請的手機開代碼、看對方是誰、同意或拒絕
+    if (p === '/api/join/new' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const kind = ['self', 'family', 'elder'].includes(body.kind) ? body.kind : 'family';
+      if (!okPub(body.pub)) return send(res, 400, { error: '金鑰格式不對' });
+      joinSweep();
+      for (const a of [...joins.values()]) if (a.tenant === T.meta.id && a.state === 'open' && a.kind === kind) await joinDel(a);   // 同一種只留最新的一個
+      if ([...joins.values()].filter((a) => a.tenant === T.meta.id).length >= 8) return send(res, 429, { error: '同時進行的邀請太多了，請稍後再試' });
+      let code;
+      do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while ([...joins.values()].some((a) => a.code === code) || invites.some((v) => v.code === code && inviteState(v) === 'new'));
+      const role = kind === 'elder' ? 'elder' : kind === 'family' ? 'family' : body.role === 'elder' ? 'elder' : 'family';
+      const a = { sid: randKey() + randKey(), code, tenant: T.meta.id, kind, role, pub: body.pub, created: Date.now(), expires: Date.now() + (body.remote ? JOIN_REMOTE_MS : JOIN_MS), state: 'open' };
+      await joinPut(a);
+      return send(res, 200, { sid: a.sid, code: a.code, expiresAt: a.expires });
+    }
+    const jm = p.match(/^\/api\/join\/s\/([A-Za-z0-9_-]{16,64})$/);
+    if (jm) {
+      const a = await joinGet(jm[1]);
+      if (!a || a.tenant !== T.meta.id) return send(res, 404, { error: '這個代碼已經失效' });
+      if (req.method === 'GET') return send(res, 200, { state: a.state, hello: a.hello ? { name: a.hello.name, device: a.hello.device, pub: a.hello.pub } : null, expiresAt: a.expires });
+      if (req.method === 'DELETE') { await joinDel(a); return send(res, 200, { ok: true }); }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (a.state !== 'hello') return send(res, 409, { error: '對方還沒連上，或已經處理過了' });
+        if (body.ok) {
+          if (typeof body.ct !== 'string' || typeof body.iv !== 'string' || body.ct.length > 4000) return send(res, 400, { error: '內容格式不對' });
+          a.state = 'approved'; a.ct = body.ct; a.iv = body.iv; a.expires = Date.now() + 5 * 60000;
+          console.log(`掃碼加入：「${label(T)}」同意了一支新手機（${a.kind}）`);
+        } else { a.state = 'rejected'; a.expires = Date.now() + 5 * 60000; }
+        await joinPut(a);
+        return send(res, 200, { ok: true });
+      }
+    }
+    // 在同一個家庭裡新增一位長輩（不用開通碼；一個家庭最多 6 位）
+    if (p === '/api/family/add' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const fam = T.meta.familyId || T.meta.id;
+      if (elders.filter((e) => (e.familyId || e.id) === fam).length >= FAMILY_MAX) return send(res, 400, { error: `一個家庭最多 ${FAMILY_MAX} 位，已經滿了` });
+      if (!cleanLabel(body.label)) return send(res, 400, { error: '請填一個稱呼' });
+      T.meta.familyId = fam;
+      const N = createElder(body.label);
+      N.meta.familyId = fam;
+      saveElders();
+      console.log(`家庭新增長輩：「${label(T)}」的家庭加了「${label(N)}」`);
+      return send(res, 200, { key: N.meta.accessKey, label: label(N) });
     }
     // 個案端：開一個協助代碼、等專業人員傳回設定（取走就刪）
     if (p === '/api/assist/open' && req.method === 'POST') {
