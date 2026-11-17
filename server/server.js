@@ -430,7 +430,7 @@ function startBurst(T, x, k, round) {
   const late = round > 1;
   // 藥名在手機上才補上（sw.js 讀手機本機資料）；每日提醒只走手機推播，不發 LINE
   const payload = {
-    title: late ? `${what}的藥還沒吃喔（第 ${round} 輪提醒）` : `長輩，${what}的藥時間到了`,
+    title: late ? `${what}的藥還沒吃喔（第 ${round} 輪提醒）` : `${label(T) === '我' ? '' : `${label(T)}，`}${what}的藥時間到了`,
     body: `${where}有 ${x.meds.length} 種藥要吃，點這裡看要吃哪些。`,
     kind: late ? 'late' : 'dose', slot: x.key, tag: `dose-${k}-${x.key}`, round,
   };
@@ -594,7 +594,7 @@ const HELP_FULL = [
   '▍申請新增長輩（第一次使用、還沒有綁定碼）',
   '・傳「申請 長輩代稱」，例如：申請 王家阿嬤',
   '・代稱會出現在通知上，請不要用全名',
-  '・管理者核准後，會用 LINE 把綁定碼和 App 連結傳給您，並自動幫您綁定成家屬',
+  '・管理者核准後，會用 LINE 把開通連結傳給您；開通時可以選擇漏服時也用 LINE 通知您',
   '',
   '▍如何解除綁定',
   '・傳「解除綁定」：全部解除，之後不會再收到 LINE 通知',
@@ -616,6 +616,17 @@ async function handleLine(events) {
     const mine = lineUsers.filter((u) => u.userId === userId && tenants.has(u.elderId));
     if (ev.type === 'follow') {
       await lineReply(ev.replyToken, `歡迎使用用藥小幫手！\n\n${HELP_FULL}\n\n使用本服務（綁定或申請）即表示您同意隱私說明與免責聲明：\n${privacyUrl()}`, HELP_QUICK);
+      continue;
+    }
+    // 管理者在 LINE 上按「核准／拒絕」
+    if (ev.type === 'postback') {
+      const pm = String(ev.postback?.data || '').match(/^req:(approve|reject):([\w-]+)$/);
+      if (!pm) continue;
+      if (!fileCfg.adminLineUsers.includes(userId)) { await lineReply(ev.replyToken, '只有管理者可以核准申請。'); continue; }
+      const r = requests.find((x) => x.id === pm[2]);
+      if (!r || r.status !== 'pending') { await lineReply(ev.replyToken, '這筆申請已經處理過了。'); continue; }
+      if (pm[1] === 'approve') { const out = await approveRequest(r); await lineReply(ev.replyToken, `已核准「${r.label}」，開通碼 ${out.code}${out.lineSent ? '，已用 LINE 傳給申請人。' : '。LINE 傳送失敗，請把開通碼直接告訴申請人。'}`); }
+      else { await rejectRequest(r, ''); await lineReply(ev.replyToken, `已拒絕「${r.label}」，已通知申請人。`); }
       continue;
     }
     // 封鎖或刪除官方帳號 → 自動解除所有綁定
@@ -641,7 +652,7 @@ async function handleLine(events) {
     if (adminBind) {
       if (adminBind[1] !== fileCfg.adminLineCode) { await lineReply(ev.replyToken, '管理者綁定碼不正確。'); continue; }
       if (!isAdminLine(userId)) { fileCfg.adminLineUsers.push(userId); saveAdminLine(); }
-      await lineReply(ev.replyToken, '已綁定為管理者。有人在 LINE 申請新增長輩時，會通知您到管理頁核准。\n不想再收管理通知，傳「解除管理者」。');
+      await lineReply(ev.replyToken, '已綁定為管理者。有人在 LINE 申請開通時會通知您，可以直接在 LINE 上按「核准」或「拒絕」。\n不想再收管理通知，傳「解除管理者」。');
       continue;
     }
     if (t === '解除管理者') {
@@ -652,7 +663,7 @@ async function handleLine(events) {
 
     // 申請新增長輩：「申請 王家阿嬤」
     if (isApplyHelp(t)) {
-      await lineReply(ev.replyToken, '要申請新增長輩，請傳「申請」加上長輩的代稱，例如：\n申請 王家阿嬤\n\n代稱會出現在通知上，請不要用全名。管理者核准後，會用 LINE 把綁定碼和 App 連結傳給您。', HELP_QUICK);
+      await lineReply(ev.replyToken, '要申請新增長輩，請傳「申請」加上長輩的代稱，例如：\n申請 王家阿嬤\n\n代稱會出現在通知上，請不要用全名。管理者核准後，會用 LINE 把開通連結傳給您。', HELP_QUICK);
       continue;
     }
     const apply = t.match(/^(?:申請|新增長輩|申請長輩)[:：]?(.{1,20})$/);
@@ -666,8 +677,9 @@ async function handleLine(events) {
       requests = requests.slice(-300);
       saveRequests();
       console.log(`LINE 申請：新增長輩「${lbl}」`);
-      await lineReply(ev.replyToken, `已收到您的申請：「${lbl}」。\n管理者核准後，會用 LINE 把綁定碼和 App 連結傳給您，請稍候。\n\n送出申請即表示您已閱讀並同意隱私說明與免責聲明：\n${privacyUrl()}\n（為長輩申請時，請先向長輩說明並取得同意）`);
-      await Promise.all(fileCfg.adminLineUsers.map((to) => lineCall('/v2/bot/message/push', { to, messages: [lineText(`【新申請】有人申請新增長輩「${lbl}」\n請到管理頁核准：\n${cfg.publicUrl || ''}/admin`)] })));
+      await lineReply(ev.replyToken, `已收到您的申請：「${lbl}」。\n管理者核准後，會用 LINE 把開通連結傳給您，請稍候。\n\n送出申請即表示您已閱讀並同意隱私說明與免責聲明：\n${privacyUrl()}\n（為長輩申請時，請先向長輩說明並取得同意）`);
+      const pb = (l, act) => ({ type: 'action', action: { type: 'postback', label: l, data: `req:${act}:${r.id}`, displayText: `${l}「${lbl}」` } });
+      await Promise.all(fileCfg.adminLineUsers.map((to) => lineCall('/v2/bot/message/push', { to, messages: [{ type: 'text', text: `【新申請】有人申請開通「${lbl}」\n直接按下面的「核准」或「拒絕」，也可以到管理頁處理：\n${cfg.publicUrl || ''}/admin`, quickReply: { items: [pb('核准', 'approve'), pb('拒絕', 'reject')] } }] })));
       continue;
     }
 
@@ -1072,11 +1084,11 @@ function elderSummary(T, base) {
     elderOnline: Date.now() - (T.presence.elderAt || 0) < 60000,
   };
 }
-function createInvite(note) {
+function createInvite(note, extra = {}) {
   let code;
   do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while (invites.some((v) => v.code === code && inviteState(v) === 'new'));
   const now = Date.now();
-  const v = { id: randKey(), token: randKey() + randKey(), code, note: cleanLabel(note), at: new Date(now).toISOString(), exp: new Date(now + INVITE_DAYS * 864e5).toISOString(), status: 'new' };
+  const v = { id: randKey(), token: randKey() + randKey(), code, note: cleanLabel(note), at: new Date(now).toISOString(), exp: new Date(now + INVITE_DAYS * 864e5).toISOString(), status: 'new', ...extra };
   invites.unshift(v);
   invites = invites.slice(0, 500);
   saveInvites();
@@ -1187,6 +1199,35 @@ function serveStatic(req, res, pathname, url) {
   res.writeHead(404); res.end('Not found');
 }
 
+// LINE 申請核准：產生一個開通碼給申請人（不直接建立資料），用 LINE 把開通連結傳過去
+async function approveRequest(r, newLabel) {
+  const lbl = cleanLabel(newLabel) || r.label;
+  const v = createInvite(lbl, { lineUser: r.userId, via: 'line' });
+  r.status = 'approved'; r.inviteId = v.id; r.doneAt = new Date().toISOString();
+  saveRequests();
+  const link = `${cfg.publicUrl || ''}/start?c=${encodeURIComponent(v.token)}&openExternalBrowser=1`;
+  const ok = await lineCall('/v2/bot/message/push', { to: r.userId, messages: [
+    lineText([
+      `🎉 您申請的「${lbl}」核准了！`,
+      '',
+      '請點下面的連結開通，手機會用瀏覽器打開，照畫面一步一步做就好：',
+      link,
+      '',
+      `這個連結 ${INVITE_DAYS} 天內有效、只能用一次。萬一連結打不開，也可以打開 ${cfg.publicUrl || ''}/start 輸入開通碼：${v.code}`,
+      '',
+      '🔒 這個連結只給要使用的家人，不要貼到群組。',
+      `提醒：本服務是提醒工具，不能取代醫師、藥師的指示，提醒也可能延遲。隱私說明與免責聲明：${privacyUrl()}`,
+    ].join('\n')),
+  ] });
+  console.log(`管理：核准申請「${lbl}」，產生開通碼${ok ? '，已用 LINE 傳送' : '（LINE 傳送失敗，請手動提供）'}`);
+  return { ok: true, lineSent: ok, code: v.code };
+}
+async function rejectRequest(r, message) {
+  r.status = 'rejected'; r.doneAt = new Date().toISOString(); saveRequests();
+  const msg = String(message || '').trim().slice(0, 200);
+  await lineCall('/v2/bot/message/push', { to: r.userId, messages: [lineText(`很抱歉，您申請的「${r.label}」沒有通過。${msg ? '\n原因：' + msg : ''}\n有問題可以直接在這裡留言。`)] });
+}
+
 async function handleInvitePublic(req, res, p) {
   const ip = clientIp(req);
   if (inviteBlocked(ip)) return send(res, 429, { error: '試太多次了，請 1 小時後再試，或向管理者確認開通碼' });
@@ -1200,7 +1241,7 @@ async function handleInvitePublic(req, res, p) {
     const st = inviteState(v);
     // 用過的碼：只有用連結上的長代碼、而且剛開通不久，才再給一次連結
     if (st === 'used' && safeEq(v.token, String(c).trim()) && reopen(v)) return send(res, 200, { state: 'done', ...links(v) });
-    return send(res, 200, { state: st, days: INVITE_DAYS });
+    return send(res, 200, { state: st, days: INVITE_DAYS, line: st === 'new' && !!v.lineUser, label: st === 'new' ? v.note || '' : '' });
   }
   if (p === '/api/invite/redeem' && req.method === 'POST') {
     const body = await readJsonBody(req);
@@ -1210,9 +1251,16 @@ async function handleInvitePublic(req, res, p) {
     if (st === 'used' && safeEq(v.token, String(body.c).trim()) && reopen(v)) return send(res, 200, { state: 'done', ...links(v) });
     if (st !== 'new') return send(res, 410, { error: st === 'used' ? '這個開通碼已經用過了，請向管理者要一個新的' : st === 'expired' ? '這個開通碼過期了，請向管理者要一個新的' : '這個開通碼已經作廢，請向管理者要一個新的' });
     const who = body.who === 'self' ? 'self' : 'family';
-    const T = createElder(cleanLabel(body.label) || (who === 'self' ? '我的用藥' : ''));
+    const T = createElder(who === 'self' ? '我' : cleanLabel(body.label));
     v.status = 'used'; v.usedAt = new Date().toISOString(); v.elderId = T.meta.id; v.who = who;
     saveInvites();
+    // 用 LINE 申請的人：願意的話，漏服時也用 LINE 通知他
+    if (v.lineUser && body.line !== false) {
+      lineUsers = lineUsers.filter((u) => !(u.userId === v.lineUser && u.elderId === T.meta.id));
+      lineUsers.push({ userId: v.lineUser, role: 'family', elderId: T.meta.id, at: new Date().toISOString() });
+      saveLine();
+      lineCall('/v2/bot/message/push', { to: v.lineUser, messages: [lineText(`✅「${label(T)}」開通好了。\n漏服、該補藥時，會用 LINE 通知您。不想收了，傳「解除」。`)] }).catch(() => {});
+    }
     console.log(`開通碼：開通了「${label(T)}」`);
     return send(res, 200, { state: 'done', ...links(v) });
   }
@@ -1270,106 +1318,11 @@ async function handleAdmin(req, res, p) {
     if (!r) return send(res, 404, { error: '找不到這筆申請（可能已處理）' });
     const body = await readJsonBody(req);
     if (body.action === 'approve') {
-      const T = createElder(body.label || r.label);
-      r.status = 'approved'; r.elderId = T.meta.id; r.doneAt = new Date().toISOString();
-      // 申請人自動綁定成這位長輩的家屬
-      lineUsers = lineUsers.filter((u) => !(u.userId === r.userId && u.elderId === T.meta.id));
-      lineUsers.push({ userId: r.userId, role: 'family', elderId: T.meta.id, at: new Date().toISOString() });
-      saveLine(); saveRequests();
-      const s2 = elderSummary(T, base);
-      // LINE 裡的連結加上 openExternalBrowser=1：點了會直接用手機的瀏覽器（Chrome／Safari）打開，不會卡在 LINE 裡
-      const ext = (u) => u.replace('#', (u.includes('?') ? '&' : '?') + 'openExternalBrowser=1#');
-      const B = T.meta.bindCode;
-      const ok = await lineCall('/v2/bot/message/push', { to: r.userId, messages: [
-        lineText([
-          `🎉 您申請的「${label(T)}」開通了！`,
-          '',
-          `您已經自動綁定成「家屬」，${label(T)}忘記吃藥時，會用 LINE 通知您。`,
-          '',
-          `🔑 綁定碼：${B}`,
-          `・長輩的 LINE：加「用藥小幫手」好友後，傳「綁定長輩 ${B}」`,
-          `・其他家人的 LINE：加好友後，傳「綁定家屬 ${B}」`,
-          '',
-          '接下來請照下面兩則訊息，把 App 裝到家屬和長輩的手機上 👇',
-        ].join('\n')),
-        lineText([
-          '📱【第一步：裝家屬版 App（裝在您自己的手機）】',
-          '',
-          '① 點下面這個連結，手機會自動用瀏覽器打開：',
-          ext(s2.links.family),
-          '　（如果還是在 LINE 裡面打開：按畫面右上角或右下角的「⋯」，選「用瀏覽器開啟」或「在 Safari 中開啟」）',
-          '',
-          '② 第一次打開會出現「設定家庭密碼」：',
-          '　自己想一組至少 8 個字的密碼，輸入兩次，按「設定」。',
-          '　⚠️ 請把這組密碼寫下來！長輩的手機等一下也要輸入同一組。',
-          '',
-          '③ 出現數字鍵盤時，輸入家屬密碼 1234。',
-          '',
-          '④ 把 App 放到手機桌面（以後從桌面打開）：',
-          '　🤖 Android（用 Chrome）：',
-          '　　按右上角「⋮」（三個點）→ 按「加到主畫面」或「安裝應用程式」→ 按「新增」或「安裝」。',
-          '　🍎 iPhone（用 Safari）：',
-          '　　按畫面最下面中間的「分享」按鈕（一個方框，上面有向上的箭頭）→ 往下滑，按「加入主畫面」→ 右上角按「新增」。',
-          '',
-          '⑤ 回到手機桌面，找到新的「用藥家屬版」圖示，以後都從這個圖示打開。',
-          '　iPhone 從圖示打開時，要再輸入一次家庭密碼。',
-          '',
-          '⑥ 打開後按「開啟手機通知」→ 按「允許」。',
-          '　手機「通知」的音量也要打開（方法和第二步的 ⑥ 一樣），長輩漏吃藥時您才聽得到。',
-          '',
-          '⑦ 到「設定」把家屬密碼 1234 改掉，再到「藥品」新增長輩吃的藥。',
-        ].join('\n')),
-        lineText([
-          '👵【第二步：裝長輩版 App（裝在長輩的手機）】',
-          '',
-          '建議家人拿著長輩的手機幫忙設定。',
-          '',
-          '① 把下面這個連結用 LINE 私訊傳給長輩，用長輩的手機點開：',
-          ext(s2.links.elder),
-          '',
-          '② 出現「輸入家庭密碼」：輸入第一步設定的那組密碼，按「開啟」。',
-          '',
-          '③ 一樣把 App 放到手機桌面（方法和第一步的 ④ 一樣）：',
-          '　Android：右上角「⋮」→「加到主畫面」或「安裝應用程式」',
-          '　iPhone：下面的「分享」→「加入主畫面」→「新增」',
-          '',
-          '④ 從桌面的「用藥小幫手」圖示打開（iPhone 要再輸入一次家庭密碼）。',
-          '',
-          '⑤ 按大大的「開始使用」→ 按「開啟手機通知」→ 按「允許」。',
-          '　看到畫面上方沒有黃色的「手機通知尚未開啟」，就完成了 ✅',
-          '',
-          '⑥ 打開手機的提醒聲音（很重要！沒打開，吃藥時間到只會震動、不會響）：',
-          '　🤖 Android（OPPO 等）：',
-          '　　按一下手機側邊的「音量鍵」→ 點音量條旁邊的「⋯」或齒輪',
-          '　　→ 上面選「響鈴」（不要選「震動」或「靜音」）',
-          '　　→ 把「通知」和「鈴聲」的音量往右拉到一半以上',
-          '　　（也可以從「設定」→「聲音與震動」進去調）',
-          '　🍎 iPhone：',
-          '　　手機左側的小開關撥到看不到橘色的那一邊（響鈴模式）',
-          '　　→「設定」→「聲音與觸覺」→ 把「鈴聲與提示」音量拉大',
-          '　另外請確認「勿擾模式」是關的。',
-          '',
-          '⑦ 長輩的 LINE 加「用藥小幫手」好友，傳：',
-          `　綁定長輩 ${B}`,
-        ].join('\n')),
-        lineText([
-          '✅ 都設定好之後，可以這樣測試：',
-          '家屬版 App →「設定」→ 最下面「展示／測試」→ 按「把『中午』設為現在」，長輩的手機 1 分鐘內就會跳出吃藥提醒。',
-          '如果有跳出通知卻沒有聲音：多半是長輩手機的「通知」音量被關掉或在震動模式，請照第二步的 ⑥ 打開。',
-          '',
-          '🔒 上面的連結就像家裡的鑰匙，只傳給家人，不要貼到群組。',
-          '有問題傳「說明」，或直接在這裡留言。',
-          '',
-          `提醒：本服務是提醒工具，不能取代醫師、藥師的指示，提醒也可能延遲。隱私說明與免責聲明：${privacyUrl()}`,
-        ].join('\n')),
-      ] });
-      console.log(`管理：核准申請「${label(T)}」${ok ? '，已用 LINE 回傳綁定碼' : '（LINE 傳送失敗，請手動提供）'}`);
-      return send(res, 200, { ok: true, lineSent: ok, elder: s2 });
+      const out = await approveRequest(r, body.label);
+      return send(res, 200, out);
     }
     if (body.action === 'reject') {
-      r.status = 'rejected'; r.doneAt = new Date().toISOString(); saveRequests();
-      const msg = String(body.message || '').trim().slice(0, 200);
-      await lineCall('/v2/bot/message/push', { to: r.userId, messages: [lineText(`很抱歉，您申請的「${r.label}」沒有通過。${msg ? '\n原因：' + msg : ''}\n有問題可以直接在這裡留言。`)] });
+      await rejectRequest(r, body.message);
       return send(res, 200, { ok: true });
     }
     return send(res, 400, { error: 'unknown action' });
@@ -1602,7 +1555,7 @@ const server = http.createServer(async (req, res) => {
         drugdb: drugdb.status(),
         googleOcr: googleocr.status(),
         push: { enabled: !!webpush, elder: T.subs.filter((s) => s.role === 'elder').length, family: T.subs.filter((s) => s.role === 'family').length },
-        line: { enabled: !!(cfg.lineToken && cfg.lineSecret), elder: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'elder').length, family: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'family').length },
+        line: { enabled: !!(cfg.lineToken && cfg.lineSecret), basicId: cfg.lineBasicId || process.env.LINE_BASIC_ID || '', elder: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'elder').length, family: lineUsers.filter((u) => u.elderId === T.meta.id && u.role === 'family').length },
       });
     }
     return send(res, 404, { error: 'not found' });
@@ -1613,6 +1566,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 drugdb.init(DATA_DIR);
+// LINE 官方帳號的 ID（App 裡「加 LINE」按鈕要用）
+if (cfg.lineToken) fetch(cfg.lineApi + '/v2/bot/info', { headers: { Authorization: `Bearer ${cfg.lineToken}` } }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (j?.basicId) cfg.lineBasicId = j.basicId; }).catch(() => {});
 googleocr.init(storage).catch(() => {});
 server.listen(cfg.port, () => {
   const base = cfg.publicUrl || `http://localhost:${cfg.port}`;

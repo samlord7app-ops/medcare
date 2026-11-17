@@ -571,12 +571,52 @@ const saveProfile = (pf) => {
   rawLs.set('medcare-profiles', JSON.stringify(next));
   return next;
 };
+// 這支手機對這個人的身分：elder＝這支是他的提醒手機（大字、要家屬密碼才能改）；family＝幫忙管（不響鈴）；self＝自己吃藥自己管
+const PROFILE_COLORS = ['#1d4ed8', '#15803d', '#b45309', '#7e22ce', '#b91c1c', '#0f766e'];
+const profileColor = (key) => { const i = getProfiles().findIndex((x) => x.key === key); return PROFILE_COLORS[(i < 0 ? 0 : i) % PROFILE_COLORS.length]; };
+const myProfile = () => getProfiles().find((x) => x.key === ACCESS_KEY) || null;
+const IS_SELF = (() => { try { if (window.location.hash === '#self') { localStorage.setItem(`medcare-self:${ACCESS_KEY.slice(0, 8)}`, '1'); return true; } return localStorage.getItem(`medcare-self:${ACCESS_KEY.slice(0, 8)}`) === '1'; } catch (e) { return false; } })();
+// 新開通的人從空白開始（不放範例藥），稱呼用開通時填的
+const FRESH = { on: false };
+const freshData = (name) => { const d = defaultData(); return { ...d, meds: [], logs: {}, demo: false, settings: { ...d.settings, elderName: name || d.settings.elderName } }; };
 const switchProfile = (pf, opts = {}) => {
   rawLs.set('medcare-key', pf.key);
-  const role = pf.role === 'elder' ? 'elder' : 'family';
+  const role = pf.role === 'elder' ? 'elder' : pf.role === 'self' ? 'self' : 'family';
   try { if (role === 'family') sessionStorage.setItem('medcare-authed', '1'); if (opts.invite) sessionStorage.setItem('medcare-open-invite', opts.invite); } catch (e) {}
   const url = `${window.location.origin}/?key=${encodeURIComponent(pf.key)}#${role}`;
   if (pf.key === ACCESS_KEY) { window.location.hash = `#${role}`; window.location.reload(); } else window.location.href = url;
+};
+// 讀另一位家人今天的狀況（用這支手機上他的鑰匙解開；只在手機上算，不經過伺服器）
+const personKey = async (pf, e2e) => {
+  const name = `key:${pf.key.slice(0, 8)}`;
+  const saved = await idb.get(name);
+  if (saved && saved.salt === e2e.salt) return saved.key;
+  const sec = getSecret(pf.key);
+  if (!sec) return null;
+  const key = await deriveKey(sec, e2e.salt);
+  try { if ((await openWith(key, e2e.check)) !== E2E_CHECK) return null; } catch (e) { return null; }
+  idb.set(name, { salt: e2e.salt, key });
+  return key;
+};
+const loadPerson = async (pf) => {
+  try {
+    const r = await fetch('/api/data', { headers: { 'x-medcare-key': pf.key } });
+    if (r.status === 401) return { gone: true };
+    if (!r.ok) return { error: true };
+    const w = (await r.json()).data;
+    if (!w?.e2e || !w.enc) return { empty: true };
+    const key = await personKey(pf, w.e2e);
+    if (!key) return { locked: true };
+    const d = normalize({ ...normalize(await openWith(key, w.enc)), logs: w.logs || {}, snooze: w.snooze });
+    const today = dateKey();
+    const doses = SLOTS.flatMap((x) => dosesForSlot(d, x.key, today));
+    const stat = doses.map((x) => doseStatus(d, x, today));
+    return {
+      name: d.settings?.elderName || '', meds: (d.meds || []).filter((m) => medActive(m, today)).length,
+      total: doses.length, taken: stat.filter((x) => x === 'taken').length, missed: stat.filter((x) => x === 'missed').length, due: stat.filter((x) => x === 'due').length,
+      refill: computeRefill(d, today).length,
+    };
+  } catch (e) { return { error: true }; }
 };
 // 掃碼交接用的臨時金鑰（ECDH）：鑰匙用它加密後才經過伺服器，伺服器看不懂
 const ecNew = async () => {
@@ -712,7 +752,8 @@ function useSharedData() {
       apply(await fromWire(st.data));
     } else {
       // 第一次（或舊版未加密的資料）：以伺服器上的舊資料為準，沒有就用這支手機的資料
-      const base = st?.data ? normalize(st.data) : dataRef.current;
+      const base = st?.data ? normalize(st.data) : FRESH.on ? freshData(FRESH.name) : dataRef.current;
+      FRESH.on = false;
       const r = await putWire(st?.rev || 0, base);
       const j = await r.json().catch(() => ({}));
       if (r.ok) revRef.current = j.rev;
@@ -742,6 +783,7 @@ function useSharedData() {
           else if (!cancelled) setMode('needpass');
         } else if (getSecret()) {
           // 剛新增的長輩：鑰匙已經在這支手機上，直接設定好，不用再問
+          FRESH.on = true; FRESH.name = myProfile()?.label || '';
           e2eRef.current = await newE2E(getSecret());
           if (!cancelled) await finishUnlock();
         } else if (!cancelled) setMode('setpass');
@@ -772,7 +814,7 @@ function useSharedData() {
   useEffect(() => {
     if (mode !== 'server' || !ACCESS_KEY) return;
     const old = getProfiles().find((x) => x.key === ACCESS_KEY);
-    const role = old?.role || (window.location.hash === '#family' || lsGet('medcare-role') === 'family' ? 'family' : 'elder');
+    const role = IS_SELF ? 'self' : old?.role || (window.location.hash === '#family' || lsGet('medcare-role') === 'family' ? 'family' : 'elder');
     saveProfile({ key: ACCESS_KEY, role, label: old?.label || '' });
     api('/api/info').then((r) => r.json()).then((j) => { if (j?.label) saveProfile({ key: ACCESS_KEY, label: j.label }); }).catch(() => {});
   }, [mode]);
@@ -1534,7 +1576,7 @@ const MedDetail = ({ med, data, onClose, onAsk, elder = false }) => (
 // =========================================================================
 //                                高齡版
 // =========================================================================
-const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
+const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = false }) => {
   // 從通知點進來就不用再按「開始使用」，直接顯示那一杯
   const [started, setStarted] = useState(() => !!OPEN_DOSE);
   const [tab, setTab] = useState('today');
@@ -1852,7 +1894,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
         <p className="text-2xl opacity-90 mb-10">{data.settings.elderName}，點一下下面的按鈕開始</p>
         {muted && <div className="mb-8 bg-white text-red-600 rounded-2xl px-5 py-3 text-2xl font-black flex items-center gap-2"><MuteIcon className="w-9 h-9 shrink-0" />目前是靜音，開始後可在最上面打開聲音</div>}
         <button onClick={start} className="bg-white text-blue-700 text-4xl font-black px-12 py-8 rounded-[2rem] shadow-2xl active:scale-95 transition-all">開始使用</button>
-        <button onClick={onOpenFamily} className="mt-10 text-white/80 underline text-lg">家屬登入</button>
+        <button onClick={onOpenFamily} className="mt-10 text-white/80 underline text-lg">{self ? '管理我的藥' : '家屬登入'}</button>
       </div>
     );
   }
@@ -1916,7 +1958,9 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
             <div className="text-2xl font-bold text-gray-700 mt-1">{data.settings.elderName}，{greeting(now)}</div>
           </div>
           <div className="flex flex-col items-end gap-2">
-            <button onClick={onOpenFamily} className="p-3 bg-gray-100 rounded-2xl text-gray-500" aria-label="家屬設定"><LockIcon className="w-7 h-7" /></button>
+            {self
+              ? <button onClick={onOpenFamily} className="px-4 py-3 bg-blue-50 rounded-2xl text-blue-700 font-black text-lg flex items-center gap-2" aria-label="管理我的藥"><SettingsIcon className="w-6 h-6" />管理</button>
+              : <button onClick={onOpenFamily} className="p-3 bg-gray-100 rounded-2xl text-gray-500" aria-label="家屬設定"><LockIcon className="w-7 h-7" /></button>}
             {data.settings.hwEnabled && hwHere && <span className="flex items-center gap-1.5 text-sm font-bold text-gray-500"><span className={`w-3 h-3 rounded-full ${HW_COLOR[hw.status]}`} />藥盒{HW_LABEL[hw.status]}</span>}
             {data.settings.hwEnabled && hwHere && !boxSound && <span className="text-sm font-black text-red-600">藥盒蜂鳴器關</span>}
           </div>
@@ -2031,6 +2075,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode }) => {
           </>
         )}
         {tab === 'find' && <FindMyMeds data={data} onOpen={setDetail} />}
+        {tab === 'today' && self && serverMode && getProfiles().length > 1 && <div className="pt-2"><PeopleCards big title="我照顧的家人" /></div>}
       </main>
 
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 p-3">
@@ -4725,7 +4770,7 @@ const WelcomeChooser = ({ onPick }) => {
 
 const FamilyApp = ({ data, update, onExit, serverMode }) => {
   // 剛新增長輩切換過來：直接到設定頁，「幫長輩的手機安裝」的 QR 碼會自己打開
-  const [tab, setTab] = useState(() => { try { return sessionStorage.getItem('medcare-open-invite') ? 'settings' : 'home'; } catch (e) { return 'home'; } });
+  const [tab, setTab] = useState(() => { try { return sessionStorage.getItem('medcare-open-invite') ? 'people' : 'home'; } catch (e) { return 'home'; } });
   const [editing, setEditing] = useState(null);
   const [rxOpen, setRxOpen] = useState(false);
   const [refilling, setRefilling] = useState(null);
@@ -4892,9 +4937,12 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
   const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
   const lastCall = (data.calls || [])[0];
 
-  const TABS = view === 'simple'
-    ? [['home', '今天', HomeIcon], ['meds', '藥品', PillIcon], ['search', '查詢', SearchIcon], ['settings', '設定', SettingsIcon]]
-    : [['home', '總覽', HomeIcon], ['records', '紀錄', ChartIcon], ['meds', '藥品', PillIcon], ['search', '查詢', SearchIcon], ['settings', '設定', SettingsIcon]];
+  // 三個分頁：今天、藥品、家人。紀錄和查詢從「今天」進去，設定在右上角
+  const TABS = [['home', '今天', HomeIcon], ['meds', '藥品', PillIcon], ['people', '家人', UserIcon]];
+  const SUB = { records: '最近 7 天紀錄', search: '查藥品資料', settings: '設定' };
+  const pf = myProfile();
+  const others = getProfiles().filter((x) => x.key !== ACCESS_KEY);
+  const whoText = IS_SELF ? '我的用藥' : `${data.settings.elderName}的用藥`;
 
   return (
     <div className="min-h-screen bg-slate-100 pb-28">
@@ -4918,22 +4966,46 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
           }}
         />
       )}
-      <header className="bg-slate-900 text-white px-5 pt-6 pb-5">
-        <div className="max-w-3xl mx-auto flex justify-between items-center">
-          <div>
-            <div className="text-sm text-slate-400 font-bold">{view === 'simple' ? '家屬版・簡單畫面' : '家屬後台・完整畫面'}</div>
-            <div className="text-2xl font-black">{data.settings.elderName}的用藥</div>
-            <div className="flex items-center gap-3 text-sm mt-1 text-slate-300">
+      <header className="text-white px-5 pt-5 pb-4" style={{ backgroundColor: serverMode && pf ? profileColor(ACCESS_KEY) : '#0f172a' }}>
+        <div className="max-w-3xl mx-auto flex justify-between items-center gap-2">
+          <div className="min-w-0">
+            <div className="text-sm text-white/70 font-bold">{IS_SELF ? '自己吃藥、自己管' : '幫忙管'}</div>
+            <div className="text-2xl font-black">{whoText}</div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm mt-1 text-white/80">
               <span className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${online ? 'bg-green-400' : 'bg-slate-500'}`} />長輩端{online ? '在線' : '離線'}</span>
               <span className="px-2 py-0.5 rounded-md bg-white/10 text-xs">{serverMode ? '雲端同步・加密' : '單機展示'}</span>
               {online && elderBeat.hw !== 'off' && <span className="flex items-center gap-1.5"><BoltIcon className="w-4 h-4" />藥盒{HW_LABEL[elderBeat.hw]}</span>}
             </div>
           </div>
-          <button onClick={onExit} className="bg-white/10 px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-2"><UserIcon className="w-5 h-5" />切到長輩版</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button onClick={onExit} className="bg-white/15 px-3 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5"><UserIcon className="w-5 h-5" />{IS_SELF ? '回今天吃藥' : '長輩畫面'}</button>
+            <button onClick={() => setTab('settings')} className="bg-white/15 p-2 rounded-xl" aria-label="設定"><SettingsIcon className="w-6 h-6" /></button>
+          </div>
         </div>
+        {serverMode && others.length > 0 && (
+          <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-1.5 mt-3" aria-label="切換家人">
+            <span className="text-xs font-bold text-white/70">切換：</span>
+            <span className="px-3 py-1 rounded-full bg-white text-sm font-black" style={{ color: profileColor(ACCESS_KEY) }}>{pf?.label || data.settings.elderName}</span>
+            {others.map((x) => <button key={x.key} onClick={() => switchProfile(x)} className="px-3 py-1 rounded-full bg-white/20 text-white text-sm font-bold">{x.label || '家人'}</button>)}
+          </div>
+        )}
       </header>
 
       <main className="max-w-3xl mx-auto px-4 mt-4 space-y-4">
+        {SUB[tab] && (
+          <div className="flex items-center gap-3">
+            <button onClick={() => setTab('home')} className="px-4 py-2 rounded-xl bg-white border border-gray-200 font-black text-gray-700">‹ 回今天</button>
+            <h2 className="text-xl font-black text-gray-800">{SUB[tab]}</h2>
+          </div>
+        )}
+        {tab === 'people' && (
+          <>
+            {serverMode && getProfiles().length > 0 && <div className={card}><PeopleCards title="全家今天" /></div>}
+            <FamilyHub serverMode={serverMode} toast={showToast} />
+            {serverMode && <LineBackup />}
+            {!serverMode && <div className={`${card} text-gray-600`}>單機展示沒有家人功能。用開通碼開通後，才能邀請家人、幫長輩的手機安裝。</div>}
+          </>
+        )}
         {tab === 'home' && (
           <>
             {serverMode && push.status !== 'on' && <PushCard push={push} role="family" />}
@@ -5013,6 +5085,10 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                   </li>
                 ))}
               </ul>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => { setTab('records'); window.scrollTo(0, 0); }} className="bg-white rounded-2xl border border-gray-200 p-4 font-black text-gray-800 flex items-center justify-center gap-2"><ChartIcon className="w-5 h-5" />最近 7 天紀錄</button>
+              <button onClick={() => { setAskPreset(null); setSearchView('find'); setTab('search'); window.scrollTo(0, 0); }} className="bg-white rounded-2xl border border-gray-200 p-4 font-black text-gray-800 flex items-center justify-center gap-2"><SearchIcon className="w-5 h-5" />查藥品資料</button>
             </div>
           </>
         )}
@@ -5219,7 +5295,6 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
 
         {tab === 'settings' && (
           <>
-            <FamilyHub serverMode={serverMode} toast={showToast} />
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />畫面</h2>
               <div className="grid grid-cols-2 gap-2">
@@ -5390,9 +5465,9 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
       </main>
 
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 px-2 py-2">
-        <div className={`max-w-3xl mx-auto grid ${TABS.length === 4 ? 'grid-cols-4' : 'grid-cols-5'} gap-1`}>
+        <div className="max-w-3xl mx-auto grid grid-cols-3 gap-1">
           {TABS.map(([k, l, Icon]) => (
-            <button key={k} onClick={() => { if (k === 'search') { setAskPreset(null); setSearchView('find'); } setTab(k); }} className={`py-2 rounded-xl flex flex-col items-center text-xs font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
+            <button key={k} onClick={() => setTab(k)} className={`py-2 rounded-xl flex flex-col items-center text-sm font-bold ${tab === k ? 'text-blue-600 bg-blue-50' : 'text-gray-500'}`}>
               <Icon className="w-6 h-6" />{l}
             </button>
           ))}
@@ -5445,7 +5520,7 @@ const JoinPanel = ({ initial = '', onCancel, light = false }) => {
           const got = JSON.parse(td.decode(pt));
           if (!got.key || !got.secret) throw new Error('bad payload');
           setSecret(got.key, got.secret);
-          const pf = { key: got.key, role: got.role === 'elder' ? 'elder' : 'family', label: got.label || j.label || '' };
+          const pf = { key: got.key, role: got.role === 'elder' ? 'elder' : 'family', label: got.label || j.label || '', noPin: got.role !== 'elder' };
           saveProfile(pf);
           setSt({ step: 'waiting', done: true, label: pf.label });
           setTimeout(() => switchProfile(pf), 900);
@@ -5553,7 +5628,7 @@ const JoinScreen = ({ initial, onCancel }) => (
 // 產生 QR 碼邀請另一支手機：給自己（換手機、加平板）／給家屬／幫長輩的手機安裝
 const INVITE_TEXT = {
   self: ['給自己：換手機或再加一台', '用你的另一台裝置掃這個 QR 碼，資料就會帶過去。'],
-  family: ['給家屬：一起看、一起管', '請家人用他的手機掃這個 QR 碼。已經裝好 App 的人，要在 App 的「設定 → 家人和裝置 → 加入另一位家人」裡掃或輸入數字。'],
+  family: ['給家屬：一起看、一起管', '請家人用他的手機掃這個 QR 碼。已經裝好 App 的人，要在 App 的「家人」頁的「加入另一位家人」裡掃或輸入數字。'],
   elder: ['幫長輩的手機安裝', '用長輩的手機相機掃這個 QR 碼。裝好後，到時間那支手機會響鈴提醒。'],
 };
 const InviteDialog = ({ kind, label, onClose, toast }) => {
@@ -5684,6 +5759,74 @@ const InviteDialog = ({ kind, label, onClose, toast }) => {
   );
 };
 
+// 這支手機連上的每一位今天的狀況：吃了幾次、有沒有漏服、藥夠不夠；點一下切換過去
+const PeopleCards = ({ title, big = false }) => {
+  const [profiles] = useState(getProfiles);
+  const [info, setInfo] = useState({});
+  useEffect(() => {
+    let off = false;
+    const run = () => profiles.forEach((x) => loadPerson(x).then((r) => { if (!off) setInfo((m) => ({ ...m, [x.key]: r })); }));
+    run();
+    const t = setInterval(run, 60000);
+    return () => { off = true; clearInterval(t); };
+  }, []); // eslint-disable-line
+  const list = big ? profiles.filter((x) => x.key !== ACCESS_KEY) : profiles;
+  if (!list.length) return null;
+  const rank = (x) => { const r = info[x.key] || {}; return r.missed ? 0 : r.due ? 1 : r.refill ? 2 : 3; };
+  return (
+    <div className="space-y-2">
+      {title && <h2 className={`${big ? 'text-2xl' : 'text-lg'} font-black text-gray-800`}>{title}</h2>}
+      {[...list].sort((a, b) => rank(a) - rank(b)).map((x) => {
+        const r = info[x.key];
+        const here = x.key === ACCESS_KEY;
+        const lines = !r ? [['讀取中…', 'text-gray-400']]
+          : r.gone ? [['這位已經被移除了', 'text-gray-500']]
+          : r.error ? [['讀不到，請確認網路', 'text-gray-500']]
+          : r.locked ? [['這支手機還沒有他的鑰匙，請重新加入', 'text-amber-700']]
+          : r.empty || !r.meds ? [['還沒設定藥', 'text-gray-500']]
+          : [
+            [r.total ? `今天 ${r.taken}／${r.total} 次已吃` : '今天沒有要吃的藥', r.total && r.taken === r.total ? 'text-green-700' : 'text-gray-700'],
+            r.missed ? [`⚠ 漏服 ${r.missed} 次`, 'text-red-600'] : null,
+            r.due ? [`有 ${r.due} 次到時間還沒吃`, 'text-amber-700'] : null,
+            r.refill ? ['藥快吃完或該領藥了', 'text-amber-700'] : null,
+          ].filter(Boolean);
+        return (
+          <button key={x.key} onClick={() => { if (!here) switchProfile(x); }} className={`w-full text-left rounded-2xl border-2 ${big ? 'p-4' : 'p-3'} flex items-center gap-3 ${here ? 'bg-blue-50 border-blue-200' : 'bg-white border-gray-200 active:scale-[0.98] transition-all'}`}>
+            <span className={`${big ? 'w-14 h-14 text-2xl' : 'w-11 h-11 text-lg'} rounded-full text-white font-black flex items-center justify-center shrink-0`} style={{ backgroundColor: profileColor(x.key) }}>{(x.label || '家').slice(0, 1)}</span>
+            <span className="min-w-0 flex-1">
+              <span className={`block font-black text-gray-900 ${big ? 'text-2xl' : 'text-lg'}`}>{x.label || '（沒有稱呼）'}{x.role === 'self' ? '（我自己）' : ''}{here && !big ? <span className="text-sm font-bold text-blue-700 ml-2">目前在看</span> : null}</span>
+              {lines.map(([t, c]) => <span key={t} className={`block font-bold ${big ? 'text-lg' : 'text-sm'} ${c}`}>{t}</span>)}
+            </span>
+            {!here && <span className="text-gray-400 font-black text-xl shrink-0">›</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+// LINE 是選配：想多一層保險的人，按一下就打開 LINE、綁定訊息已經帶好，按送出就完成
+const LineBackup = () => {
+  const [info, setInfo] = useState(null);
+  useEffect(() => { api('/api/info').then((r) => r.json()).then(setInfo).catch(() => {}); }, []);
+  if (!info?.line?.enabled || !info.bindCode) return null;
+  const text = `綁定家屬 ${info.bindCode}`;
+  const id = info.line.basicId;
+  const href = id ? `https://line.me/R/oaMessage/${encodeURIComponent(id)}/?${encodeURIComponent(text)}` : '';
+  return (
+    <div className="bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100 space-y-2">
+      <h2 className="text-lg font-black text-gray-800">加 LINE 當備援（選配）</h2>
+      <p className="text-sm text-gray-600">不加也可以，通知都會走手機 App。加了之後，{info.label && info.label !== '我' ? `「${info.label}」` : ''}漏服、該補藥時，LINE 也會再通知你一次。目前有 {info.line.family} 個 LINE 會收到。</p>
+      {href ? (
+        <>
+          <a href={href} target="_blank" rel="noopener" className="block w-full text-center bg-green-600 text-white font-black py-3 rounded-2xl">打開 LINE 綁定</a>
+          <p className="text-xs text-gray-500">會打開 LINE 並帶好「{text}」，按送出就完成。還沒加好友的話，LINE 會先請你加入。</p>
+        </>
+      ) : (
+        <p className="text-sm text-gray-700">在 LINE 加「用藥小幫手」好友後，傳：<span className="font-mono bg-gray-100 rounded px-2 py-0.5">{text}</span></p>
+      )}
+    </div>
+  );
+};
 // 設定頁的「家人和裝置」：切換這支手機連上的人、產生三種 QR 碼、新增長輩、加入另一位家人
 const FamilyHub = ({ serverMode, toast }) => {
   const card = 'bg-white rounded-[1.5rem] p-5 shadow-sm border border-gray-100';
@@ -5706,7 +5849,7 @@ const FamilyHub = ({ serverMode, toast }) => {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { toast?.(j.error || '新增沒有成功'); setBusy(false); return; }
       setSecret(j.key, newSecret());
-      const pf = { key: j.key, label: j.label, role: 'family' };
+      const pf = { key: j.key, label: j.label, role: 'family', noPin: true };
       saveProfile(pf);
       switchProfile(pf, { invite: 'elder' });
     } catch (e) { toast?.('連不上伺服器，請再試一次'); setBusy(false); }
@@ -5716,17 +5859,6 @@ const FamilyHub = ({ serverMode, toast }) => {
     <div className={`${card} space-y-3`}>
       <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />家人和裝置</h2>
       <p className="text-sm text-gray-600">不用密碼：產生 QR 碼給對方掃，你按同意就連上了。</p>
-      {profiles.length > 1 && (
-        <div className="space-y-1.5">
-          <div className="text-sm font-black text-gray-700">這支手機連上的人</div>
-          {profiles.map((x) => (
-            <div key={x.key} className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 ${x.key === ACCESS_KEY ? 'bg-blue-50' : 'bg-gray-50'}`}>
-              <div className="font-bold text-gray-900">{x.label || '（沒有稱呼）'}<span className="text-xs font-bold text-gray-500 ml-2">{x.role === 'elder' ? '這支是提醒手機' : '幫忙管'}</span></div>
-              {x.key === ACCESS_KEY ? <span className="text-sm font-black text-blue-700">目前</span> : <button onClick={() => switchProfile(x)} className="px-3 py-1.5 rounded-lg bg-white border border-gray-300 font-bold text-sm">切換</button>}
-            </div>
-          ))}
-        </div>
-      )}
       <div className="grid grid-cols-1 gap-2">
         <button onClick={() => setInvite('elder')} className={btn}><div className="font-black text-gray-900">幫{label ? `「${label}」` : '長輩'}的手機安裝</div><div className="text-xs text-gray-600 mt-0.5">把長輩的手機設成提醒手機，到時間會響鈴</div></button>
         <button onClick={() => setInvite('family')} className={btn}><div className="font-black text-gray-900">給家屬</div><div className="text-xs text-gray-600 mt-0.5">邀請另一位家人一起看、一起管{label ? `「${label}」的藥` : ''}</div></button>
@@ -5762,7 +5894,17 @@ const PassGate = ({ mode, unlock }) => {
   const [legacy, setLegacy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [skipIos, setSkipIos] = useState(false);
-  const quickStart = async () => { setStarting(true); const sec = newSecret(); const ok = await unlock(sec).catch(() => false); if (!ok) setStarting(false); };
+  const quickStart = async () => {
+    setStarting(true);
+    // 新開通：從空白開始，稱呼用開通時填的；這支手機之後進管理畫面不用再輸入家屬密碼
+    let name = '';
+    try { name = (await (await api('/api/info')).json()).label || ''; } catch (e) {}
+    const role = IS_SELF ? 'self' : window.location.hash === '#family' ? 'family' : 'elder';
+    if (role !== 'elder') saveProfile({ key: ACCESS_KEY, role, label: name, noPin: true });
+    FRESH.on = true; FRESH.name = IS_SELF ? '我' : name;
+    const ok = await unlock(newSecret()).catch(() => false);
+    if (!ok) setStarting(false);
+  };
   if (first && !legacy) {
     const needHome = IS_IOS && !IS_STANDALONE && !skipIos;
     return (
@@ -5783,7 +5925,7 @@ const PassGate = ({ mode, unlock }) => {
           ) : (
             <>
               <p className="font-bold">不用設定密碼。藥名、劑量、紀錄會在這支手機上加密才傳到雲端，雲端只看得到「幾點提醒、吃了沒」。</p>
-              <p className="text-sm text-gray-700">鑰匙存在這支手機裡。之後要讓家人或長輩的手機連上，到「設定 → 家人和裝置」產生 QR 碼給對方掃。</p>
+              <p className="text-sm text-gray-700">鑰匙存在這支手機裡。之後要讓家人或長輩的手機連上，到「家人」頁產生 QR 碼給對方掃。</p>
               <p className="text-xs text-gray-500">按「開始使用」即表示您已閱讀並同意<a href="/privacy" target="_blank" rel="noopener" className="text-blue-600 underline">隱私說明與免責聲明</a>。</p>
               <button onClick={quickStart} disabled={starting} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-4 rounded-2xl text-lg">{starting ? '準備中…' : '開始使用'}</button>
               <button onClick={() => setLegacy(true)} className="w-full text-sm text-gray-500 underline">改用家庭密碼（舊的方式）</button>
@@ -5798,7 +5940,7 @@ const PassGate = ({ mode, unlock }) => {
       <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-6">
         <LockIcon className="w-14 h-14 mb-3" />
         <h1 className="text-3xl font-black mb-1 text-center">這支手機還沒連上</h1>
-        <p className="mb-4 text-center opacity-90">請已經在用的家人到「設定 → 家人和裝置」產生 QR 碼</p>
+        <p className="mb-4 text-center opacity-90">請已經在用的家人到「家人」頁產生 QR 碼</p>
         <JoinPanel />
         <button onClick={() => setLegacy(true)} className="mt-4 text-sm underline opacity-90">我有家庭密碼，改用密碼</button>
       </div>
@@ -5919,12 +6061,14 @@ export default function App() {
   const initial = (() => {
     if (typeof window === 'undefined') return 'elder';
     if (window.location.hash === '#family') return 'family';
-    if (window.location.hash === '#elder') return 'elder';
+    if (window.location.hash === '#elder' || window.location.hash === '#self') return 'elder';
     return lsGet('medcare-role') === 'family' ? 'family' : 'elder';
   })();
   const [mode, setMode] = useState(initial);
   // 從「家人和裝置」切換過來的：已經在家屬畫面確認過了，不用再輸入家屬密碼
-  const [preAuthed] = useState(() => { try { const v = sessionStorage.getItem('medcare-authed') === '1'; sessionStorage.removeItem('medcare-authed'); return v && initial === 'family'; } catch (e) { return false; } });
+  // 「幫忙管」和「我自己」的手機：進管理畫面不用輸入家屬密碼（長輩的提醒手機才要）
+  const noPin = IS_SELF || !!myProfile()?.noPin;
+  const [preAuthed] = useState(() => { try { const v = sessionStorage.getItem('medcare-authed') === '1'; sessionStorage.removeItem('medcare-authed'); return (v || noPin) && initial === 'family'; } catch (e) { return false; } });
   const [authed, setAuthed] = useState(preAuthed);
   const [joinOff, setJoinOff] = useState(false);
   useEffect(() => { if (serverMode) registerSW(); }, [serverMode]);   // 讓手機可「加入主畫面」
@@ -5937,6 +6081,8 @@ export default function App() {
     } catch (e) {}
   }, [serverMode, mode]);
   const [showAuth, setShowAuth] = useState(initial === 'family' && !preAuthed);
+  // 剛按完「開始使用」或剛掃碼加入：這時才知道這支手機不用家屬密碼
+  useEffect(() => { if (syncMode === 'server' && mode === 'family' && !authed && (IS_SELF || myProfile()?.noPin)) { setAuthed(true); setShowAuth(false); } }, [syncMode]); // eslint-disable-line
   // 網址 #pro=代碼.金鑰：專業人員掃了個案的 QR 碼 → 專業協助設定版（不需要個案的存取碼）
   const [proHash] = useState(() => { try { return parseAssistHash(); } catch (e) { return null; } });
   // 第一次打開（沒有指定角色、這支手機也沒用過）：先選怎麼使用
@@ -5970,7 +6116,7 @@ export default function App() {
   return (
     <>
       <ZoomHost />
-      {mode === 'elder' && <ElderApp data={data} update={update} dataRef={dataRef} serverMode={serverMode} onOpenFamily={() => setShowAuth(true)} />}
+      {mode === 'elder' && <ElderApp data={data} update={update} dataRef={dataRef} serverMode={serverMode} self={IS_SELF} onOpenFamily={() => { if (noPin) { setAuthed(true); go('family'); } else setShowAuth(true); }} />}
       {mode === 'family' && !authed && <div className="min-h-screen bg-slate-900" />}
       {showAuth && (
         <AuthView

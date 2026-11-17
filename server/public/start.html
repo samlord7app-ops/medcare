@@ -71,12 +71,17 @@
       <h2>這個 App 要幫誰記藥？</h2>
       <button class="choice" data-who="family">我的家人<small>例如幫爸爸、媽媽設定吃藥提醒，他們沒吃我會收到通知</small></button>
       <button class="choice" data-who="self">我自己<small>這支手機到時間會響鈴提醒我吃藥</small></button>
+      <button class="choice" data-who="both">都要<small>先設定我自己的，裝好後再到「家人」頁新增家人</small></button>
       <div id="labelBox" hidden>
         <label class="f" for="label" id="labelText">怎麼稱呼這位家人？</label>
         <input id="label" type="text" maxlength="20" placeholder="例如：爸爸">
         <p class="sub" style="margin:6px 0 0">請用稱呼就好，不要填全名。這個稱呼會出現在通知上。</p>
       </div>
     </div>
+    <label class="card" id="lineBox" hidden style="display:flex;gap:12px;align-items:flex-start;cursor:pointer">
+      <input type="checkbox" id="lineOk" checked style="width:26px;height:26px;margin-top:2px;flex-shrink:0">
+      <span><b>漏服、該補藥時，也用 LINE 通知我</b><br><span class="sub" style="margin:0">你是用 LINE 申請的。不勾也可以，通知會走手機 App；之後在 LINE 傳「解除」就不會再收到。</span></span>
+    </label>
     <div id="formErr"></div>
     <button class="big" id="goBtn" disabled>開通</button>
   </div>
@@ -92,8 +97,8 @@
     <div class="card" id="elderCard" hidden>
       <h2>接著幫<span id="elderName">家人</span>的手機安裝</h2>
       <ol class="steps">
-        <li><b>在你的手機打開用藥小幫手</b><span>輸入家屬密碼 1234 進到家屬畫面</span></li>
-        <li><b>到「設定 → 家人和裝置」</b><span>按「幫<span id="elderName2">家人</span>的手機安裝」，會出現 QR 碼</span></li>
+        <li><b>在你的手機打開用藥小幫手</b><span>先照上面的步驟裝好</span></li>
+        <li><b>按下方的「家人」</b><span>再按「幫<span id="elderName2">家人</span>的手機安裝」，會出現 QR 碼</span></li>
         <li><b>用<span id="elderName3">家人</span>的手機掃那個 QR 碼</b><span>你按同意後，那支手機就連上了，到時間會響鈴</span></li>
       </ol>
     </div>
@@ -145,7 +150,7 @@
   function check() {
     show('loading');
     api('/api/invite/check?c=' + encodeURIComponent(code)).then(function (j) {
-      if (j.state === 'new') return show('form');
+      if (j.state === 'new') { $('lineBox').hidden = !j.line; if (j.label && !$('label').value) $('label').value = j.label; return show('form'); }
       if (j.state === 'done') return finish(j);
       if (j.state === 'used') return askCode('這個開通碼已經用過了。如果是你自己剛剛開通的，請從主畫面的「用藥小幫手」圖示打開；不是的話，請向提供服務的人要一個新的。');
       if (j.state === 'expired') return askCode('這個開通碼過期了，請向提供服務的人要一個新的。');
@@ -164,14 +169,14 @@
   });
   $('goBtn').onclick = function () {
     $('goBtn').disabled = true; $('goBtn').textContent = '開通中…'; $('formErr').innerHTML = '';
-    api('/api/invite/redeem', { c: code, who: who, label: who === 'family' ? $('label').value : '' }).then(finish).catch(function (e) {
+    api('/api/invite/redeem', { c: code, who: who === 'family' ? 'family' : 'self', label: who === 'family' ? $('label').value : '', line: $('lineBox').hidden ? undefined : $('lineOk').checked }).then(finish).catch(function (e) {
       $('formErr').innerHTML = '<div class="err" style="margin-bottom:12px">' + esc(e.message) + '</div>';
       $('goBtn').disabled = false; $('goBtn').textContent = '開通';
     });
   };
 
   function finish(j) {
-    var mine = j.who === 'self' ? j.links.elder : j.links.family;
+    var mine = j.who === 'self' ? j.links.elder.replace('#elder', '#self') : j.links.family;
     var steps;
     if (isIOS) {
       steps = [

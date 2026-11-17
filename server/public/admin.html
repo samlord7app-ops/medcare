@@ -182,8 +182,8 @@
           ev.target.disabled = true;
           try {
             const j = await api(`/api/admin/requests/${r.id}`, { method: 'POST', body: JSON.stringify({ action: 'approve', label: row.querySelector('[data-f=label]').value }) });
-            toast(j.lineSent ? '已核准，綁定碼和連結已用 LINE 傳給申請人' : '已核准，但 LINE 傳送失敗，請從下方卡片複製連結手動提供');
-            load();
+            toast(j.lineSent ? `已核准，開通連結已用 LINE 傳給申請人（開通碼 ${j.code}）` : `已核准，但 LINE 傳送失敗，請把開通碼 ${j.code} 告訴申請人`);
+            load(); loadInvites();
           } catch (e) { if (e.message !== '401') toast(e.message); ev.target.disabled = false; }
         };
         row.querySelector('[data-act=reject]').onclick = async () => {
