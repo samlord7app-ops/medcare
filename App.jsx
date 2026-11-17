@@ -581,7 +581,9 @@ const FRESH = { on: false };
 const freshData = (name) => { const d = defaultData(); return { ...d, meds: [], logs: {}, demo: false, settings: { ...d.settings, elderName: name || d.settings.elderName } }; };
 const switchProfile = (pf, opts = {}) => {
   rawLs.set('medcare-key', pf.key);
-  const role = pf.role === 'elder' ? 'elder' : pf.role === 'self' ? 'self' : 'family';
+  // 在管理畫面裡切換：切過去也停在管理畫面（「我」也一樣，不跳到大字的吃藥畫面）
+  const role = opts.manage ? 'family' : pf.role === 'elder' ? 'elder' : pf.role === 'self' ? 'self' : 'family';
+  if (pf.role === 'self') rawLs.set(`medcare-self:${pf.key.slice(0, 8)}`, '1');
   try { if (role === 'family') sessionStorage.setItem('medcare-authed', '1'); if (opts.invite) sessionStorage.setItem('medcare-open-invite', opts.invite); } catch (e) {}
   const url = `${window.location.origin}/?key=${encodeURIComponent(pf.key)}#${role}`;
   if (pf.key === ACCESS_KEY) { window.location.hash = `#${role}`; window.location.reload(); } else window.location.href = url;
@@ -4986,7 +4988,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
           <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-1.5 mt-3" aria-label="切換家人">
             <span className="text-xs font-bold text-white/70">切換：</span>
             <span className="px-3 py-1 rounded-full bg-white text-sm font-black" style={{ color: profileColor(ACCESS_KEY) }}>{pf?.label || data.settings.elderName}</span>
-            {others.map((x) => <button key={x.key} onClick={() => switchProfile(x)} className="px-3 py-1 rounded-full bg-white/20 text-white text-sm font-bold">{x.label || '家人'}</button>)}
+            {others.map((x) => <button key={x.key} onClick={() => switchProfile(x, { manage: true })} className="px-3 py-1 rounded-full bg-white/20 text-white text-sm font-bold">{x.label || '家人'}</button>)}
           </div>
         )}
       </header>
@@ -5791,7 +5793,7 @@ const PeopleCards = ({ title, big = false }) => {
             r.refill ? ['藥快吃完或該領藥了', 'text-amber-700'] : null,
           ].filter(Boolean);
         return (
-          <button key={x.key} onClick={() => { if (!here) switchProfile(x); }} className={`w-full text-left rounded-2xl border-2 ${big ? 'p-4' : 'p-3'} flex items-center gap-3 ${here ? 'bg-blue-50 border-blue-200' : 'bg-white border-gray-200 active:scale-[0.98] transition-all'}`}>
+          <button key={x.key} onClick={() => { if (!here) switchProfile(x, { manage: !big }); }} className={`w-full text-left rounded-2xl border-2 ${big ? 'p-4' : 'p-3'} flex items-center gap-3 ${here ? 'bg-blue-50 border-blue-200' : 'bg-white border-gray-200 active:scale-[0.98] transition-all'}`}>
             <span className={`${big ? 'w-14 h-14 text-2xl' : 'w-11 h-11 text-lg'} rounded-full text-white font-black flex items-center justify-center shrink-0`} style={{ backgroundColor: profileColor(x.key) }}>{(x.label || '家').slice(0, 1)}</span>
             <span className="min-w-0 flex-1">
               <span className={`block font-black text-gray-900 ${big ? 'text-2xl' : 'text-lg'}`}>{x.label || '（沒有稱呼）'}{x.role === 'self' ? '（我自己）' : ''}{here && !big ? <span className="text-sm font-bold text-blue-700 ml-2">目前在看</span> : null}</span>
@@ -5844,7 +5846,7 @@ const FamilyHub = ({ serverMode, toast }) => {
   const mine = profiles.find((x) => x.role === 'self');
   // 我自己也要吃藥提醒：在同一個家庭加一份「我」的資料，這支手機就是我的提醒手機
   const addSelf = async () => {
-    if (mine) { switchProfile(mine); return; }
+    if (mine) { switchProfile(mine, { manage: true }); return; }
     setBusy(true);
     try {
       const r = await api('/api/family/add', { method: 'POST', body: JSON.stringify({ label: '我' }) });
