@@ -4972,7 +4972,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
             <div className="text-sm text-white/70 font-bold">{IS_SELF ? '自己吃藥、自己管' : '幫忙管'}</div>
             <div className="text-2xl font-black">{whoText}</div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm mt-1 text-white/80">
-              <span className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${online ? 'bg-green-400' : 'bg-slate-500'}`} />長輩端{online ? '在線' : '離線'}</span>
+              {!IS_SELF && <span className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${online ? 'bg-green-400' : 'bg-slate-500'}`} />長輩端{online ? '在線' : '離線'}</span>}
               <span className="px-2 py-0.5 rounded-md bg-white/10 text-xs">{serverMode ? '雲端同步・加密' : '單機展示'}</span>
               {online && elderBeat.hw !== 'off' && <span className="flex items-center gap-1.5"><BoltIcon className="w-4 h-4" />藥盒{HW_LABEL[elderBeat.hw]}</span>}
             </div>
@@ -5841,6 +5841,22 @@ const FamilyHub = ({ serverMode, toast }) => {
   if (!serverMode || !ACCESS_KEY) return null;
   const me = profiles.find((x) => x.key === ACCESS_KEY);
   const label = me?.label || '';
+  const mine = profiles.find((x) => x.role === 'self');
+  // 我自己也要吃藥提醒：在同一個家庭加一份「我」的資料，這支手機就是我的提醒手機
+  const addSelf = async () => {
+    if (mine) { switchProfile(mine); return; }
+    setBusy(true);
+    try {
+      const r = await api('/api/family/add', { method: 'POST', body: JSON.stringify({ label: '我' }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast?.(j.error || '新增沒有成功'); setBusy(false); return; }
+      setSecret(j.key, newSecret());
+      rawLs.set(`medcare-self:${j.key.slice(0, 8)}`, '1');
+      const pf = { key: j.key, label: '我', role: 'self', noPin: true };
+      saveProfile(pf);
+      switchProfile(pf);
+    } catch (e) { toast?.('連不上伺服器，請再試一次'); setBusy(false); }
+  };
   const addElder = async () => {
     const name = newLabel.trim(); if (!name) return;
     setBusy(true);
@@ -5859,9 +5875,15 @@ const FamilyHub = ({ serverMode, toast }) => {
     <div className={`${card} space-y-3`}>
       <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><UserIcon className="w-5 h-5" />家人和裝置</h2>
       <p className="text-sm text-gray-600">不用密碼：產生 QR 碼給對方掃，你按同意就連上了。</p>
+      {!IS_SELF && (
+        <button onClick={addSelf} disabled={busy} className="w-full rounded-2xl p-4 text-left bg-blue-600 text-white active:scale-[0.98] transition-all">
+          <div className="font-black text-lg">{mine ? '切到我自己的吃藥提醒' : '我自己也要吃藥提醒'}</div>
+          <div className="text-sm text-white/80 mt-0.5">{mine ? '看我自己今天要吃的藥' : '加一份「我」的用藥，這支手機到時間會響鈴提醒我。我的藥不會給其他家人看到'}</div>
+        </button>
+      )}
       <div className="grid grid-cols-1 gap-2">
-        <button onClick={() => setInvite('elder')} className={btn}><div className="font-black text-gray-900">幫{label ? `「${label}」` : '長輩'}的手機安裝</div><div className="text-xs text-gray-600 mt-0.5">把長輩的手機設成提醒手機，到時間會響鈴</div></button>
-        <button onClick={() => setInvite('family')} className={btn}><div className="font-black text-gray-900">給家屬</div><div className="text-xs text-gray-600 mt-0.5">邀請另一位家人一起看、一起管{label ? `「${label}」的藥` : ''}</div></button>
+        {!IS_SELF && <button onClick={() => setInvite('elder')} className={btn}><div className="font-black text-gray-900">幫{label ? `「${label}」` : '長輩'}的手機安裝</div><div className="text-xs text-gray-600 mt-0.5">把長輩的手機設成提醒手機，到時間會響鈴</div></button>}
+        <button onClick={() => setInvite('family')} className={btn}><div className="font-black text-gray-900">給家屬</div><div className="text-xs text-gray-600 mt-0.5">{IS_SELF ? '讓家人也看得到我的藥（不給就只有我看得到）' : `邀請另一位家人一起看、一起管${label ? `「${label}」的藥` : ''}`}</div></button>
         <button onClick={() => setInvite('self')} className={btn}><div className="font-black text-gray-900">給自己</div><div className="text-xs text-gray-600 mt-0.5">換手機，或再加一台平板</div></button>
         <button onClick={() => setAdding(!adding)} className={btn}><div className="font-black text-gray-900">新增長輩</div><div className="text-xs text-gray-600 mt-0.5">在同一個家庭再加一位（最多 6 位），不用開通碼</div></button>
         {adding && (
