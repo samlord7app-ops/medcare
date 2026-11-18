@@ -82,7 +82,7 @@ self.addEventListener('push', (event) => {
     const quiet = (p.kind === 'dose' || p.kind === 'late') && recent(visibleAlarm, p.tag, 5000);
 
     const actions = [];
-    if ((p.kind === 'dose' || p.kind === 'late' || (p.kind === 'call' && p.slot)) && p.slot) actions.push({ action: 'taken', title: '我吃了' });
+    if ((p.kind === 'dose' || p.kind === 'late' || (p.kind === 'call' && p.slot)) && p.slot) actions.push({ action: 'taken', title: p.watch ? '他吃了' : '我吃了' });
     if (p.kind === 'call') actions.push({ action: 'ack', title: '知道了' });
     await self.registration.showNotification(p.title || '用藥小幫手', {
       body: p.body || '',

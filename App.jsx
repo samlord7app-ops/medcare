@@ -367,7 +367,7 @@ const closeDoseNotices = (key) => {
   try {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.getRegistration().then((r) => r && r.getNotifications()).then((list) => {
-      (list || []).filter((n) => n.tag === `dose-${dateKey()}-${key}` || n.tag === `dose-${dateKey()}-${keySlot(key)}`).forEach((n) => n.close());
+      (list || []).filter((n) => [key, keySlot(key)].some((x) => n.tag === `dose-${NS}-${dateKey()}-${x}` || n.tag === `dose-${dateKey()}-${x}`)).forEach((n) => n.close());
     }).catch(() => {});
   } catch (e) {}
 };
@@ -584,7 +584,7 @@ const switchProfile = (pf, opts = {}) => {
   // 在管理畫面裡切換：切過去也停在管理畫面（「我」也一樣，不跳到大字的吃藥畫面）
   const role = opts.manage ? 'family' : pf.role === 'elder' ? 'elder' : pf.role === 'self' ? 'self' : 'family';
   if (pf.role === 'self') rawLs.set(`medcare-self:${pf.key.slice(0, 8)}`, '1');
-  try { if (role === 'family') sessionStorage.setItem('medcare-authed', '1'); if (opts.invite) sessionStorage.setItem('medcare-open-invite', opts.invite); } catch (e) {}
+  try { sessionStorage.setItem('medcare-switched', '1'); if (role === 'family') sessionStorage.setItem('medcare-authed', '1'); if (opts.invite) sessionStorage.setItem('medcare-open-invite', opts.invite); } catch (e) {}
   const url = `${window.location.origin}/?key=${encodeURIComponent(pf.key)}#${role}`;
   if (pf.key === ACCESS_KEY) { window.location.hash = `#${role}`; window.location.reload(); } else window.location.href = url;
 };
@@ -617,6 +617,7 @@ const loadPerson = async (pf) => {
       name: d.settings?.elderName || '', meds: (d.meds || []).filter((m) => medActive(m, today)).length,
       total: doses.length, taken: stat.filter((x) => x === 'taken').length, missed: stat.filter((x) => x === 'missed').length, due: stat.filter((x) => x === 'due').length,
       refill: computeRefill(d, today).length,
+      doses: doses.map((x, i) => ({ key: x.key, time: x.time, label: `${slotOf(x.slot)?.label || ''}${x.phase ? phaseOf(x.phase)?.label || '' : ''}`, status: stat[i], meds: x.meds.map((m) => m.name) })),
     };
   } catch (e) { return { error: true }; }
 };
@@ -643,6 +644,8 @@ const deviceName = () => {
   if (/Android/.test(u)) return ((u.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || 'Android 手機').replace(/ Build.*/, '').trim().slice(0, 30);
   return /Windows/.test(u) ? 'Windows 電腦' : /Mac/.test(u) ? 'Mac 電腦' : '其他裝置';
 };
+// 這台裝置的代號（推播登記用，分辨「同一台裝置重複登記」和「兩台不同的裝置」）
+const DEVICE_ID = (() => { let v = rawLs.get('medcare-device'); if (!v) { v = Math.random().toString(36).slice(2, 12); rawLs.set('medcare-device', v); } return v; })();
 const pubApi = (path, body) => fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
 const JOIN_PARAM = (() => { try { return new URL(window.location.href).searchParams.get('join') || ''; } catch (e) { return ''; } })();
 const IS_IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
@@ -929,9 +932,11 @@ function usePush(role, serverMode) {
     const sub = await reg?.pushManager.getSubscription();
     let flag = null;
     flag = lsGet('medcare-push-' + role);
+    // 這支手機已經允許通知（例如先前幫家人開過）：切到新的人（例如「我」）時自動登記，不用再按一次
+    if (sub && !flag && Notification.permission === 'granted' && ACCESS_KEY) { flag = '1'; lsSet('medcare-push-' + role, '1'); }
     // 每次打開 App 都把訂閱再登記一次：伺服器重開、資料清空後，通知也會自動恢復
     if (sub && flag) {
-      try { await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) }); } catch (e) {}
+      try { await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120), deviceId: DEVICE_ID }) }); } catch (e) {}
     }
     setStatus(sub && flag ? 'on' : 'off');
   }, [role, serverMode]);
@@ -948,7 +953,7 @@ function usePush(role, serverMode) {
       if (!enabled || !reg) { setStatus('server-off'); return false; }
       let sub = await reg.pushManager.getSubscription();
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(publicKey) });
-      await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) });
+      await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ role, subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120), deviceId: DEVICE_ID }) });
       lsSet('medcare-push-' + role, '1');
       setStatus('on');
       return true;
@@ -1287,7 +1292,7 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
   // 這個畫面開著時，告訴 sw.js：同一杯的每秒通知先不要出聲，免得和這裡的鈴聲、語音疊在一起
   useEffect(() => {
     if (!doseKey || alarm.kind === 'call') return undefined;
-    const tag = `dose-${dateKey()}-${doseKey}`;
+    const tag = `dose-${NS}-${dateKey()}-${doseKey}`;
     const beat = () => {
       try { if (document.visibilityState === 'visible') navigator.serviceWorker?.controller?.postMessage({ type: 'alarm-visible', tag }); } catch (e) {}
     };
@@ -1581,7 +1586,8 @@ const MedDetail = ({ med, data, onClose, onAsk, elder = false }) => (
 // =========================================================================
 const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = false }) => {
   // 從通知點進來就不用再按「開始使用」，直接顯示那一杯
-  const [started, setStarted] = useState(() => !!OPEN_DOSE);
+  // 從切換家人過來的（剛剛已經點過螢幕）不用再看一次「開始使用」
+  const [started, setStarted] = useState(() => { if (OPEN_DOSE) return true; try { if (sessionStorage.getItem('medcare-switched')) { sessionStorage.removeItem('medcare-switched'); return true; } } catch (e) {} return false; });
   const [tab, setTab] = useState('today');
   const [alarm, setAlarm] = useState(() => (OPEN_DOSE ? { kind: 'dose', slot: OPEN_DOSE, count: 1, fromNotice: true } : null));
   const [detail, setDetail] = useState(null);
@@ -1635,7 +1641,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
     });
     hwRef.current?.(`TAKEN,${hwSlot(keySlot(key))}`);
     closeDoseNotices(key);
-    try { navigator.serviceWorker?.controller?.postMessage({ type: 'taken', tag: `dose-${k}-${key}` }); } catch (e) {}
+    try { navigator.serviceWorker?.controller?.postMessage({ type: 'taken', tag: `dose-${NS}-${k}-${key}` }); } catch (e) {}
     setAlarm((a) => (a && (a.slot === key || a.slot === key0) ? null : a));
     triggerAudio('好的，已經幫您記錄了。', 1);
   }, [update]); // eslint-disable-line
@@ -1968,6 +1974,17 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
             {data.settings.hwEnabled && hwHere && !boxSound && <span className="text-sm font-black text-red-600">藥盒蜂鳴器關</span>}
           </div>
         </div>
+        {serverMode && getProfiles().length > 1 && (
+          <div className="max-w-xl mx-auto flex flex-wrap items-center gap-2 mt-4" aria-label="切換家人">
+            {getProfiles().map((x) => {
+              const here = x.key === ACCESS_KEY;
+              const nm = x.key === ACCESS_KEY ? (x.label || data.settings.elderName) : (x.label || '家人');
+              return here
+                ? <span key={x.key} className="px-4 py-2 rounded-full text-white text-lg font-black" style={{ backgroundColor: profileColor(x.key) }}>{nm}</span>
+                : <button key={x.key} onClick={() => switchProfile(x, { manage: x.role !== 'self' })} className="px-4 py-2 rounded-full bg-gray-100 text-gray-800 text-lg font-bold border-2" style={{ borderColor: profileColor(x.key) }}>{nm} ›</button>;
+            })}
+          </div>
+        )}
       </header>
 
       <main className="max-w-xl mx-auto px-4 mt-5 space-y-4">
@@ -2079,7 +2096,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
           </>
         )}
         {tab === 'find' && <FindMyMeds data={data} onOpen={setDetail} />}
-        {tab === 'today' && self && serverMode && getProfiles().length > 1 && <div className="pt-2"><PeopleCards big title="我照顧的家人" /></div>}
+        {tab === 'today' && serverMode && getProfiles().length > 1 && myProfile()?.role !== 'elder' && <div className="pt-2"><PeopleToday toast={showToast} /></div>}
       </main>
 
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 p-3">
@@ -3617,7 +3634,7 @@ const buildRefillCells = (meds, per, o, settings) => {
   const split = meds.filter((m) => per[m.id] === 'split' && (m.slots || []).length);
   const bags = meds.filter((m) => !split.includes(m));
   const cells = []; let no = 0;
-  // 一天一格、飯前飯後同一格，都要家屬自己勾才會合併（AI 不替家屬決定）
+  // 一天一格、飯前飯後同一格，都要家屬自己勾才會合併（系統不替家屬決定）
   const unitDay = !!o.mixSlots && o.box !== '28' && o.box !== 'rack';
   // 一格放好幾天的量（例如早上那一格放 7 天的早上藥）：格子不用乘天數，每格放「每次的量 × 天數」
   const stack = !!o.stack && o.box !== 'rack';
@@ -3893,7 +3910,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const rec = recommendRefill(inUse, o);
   // 不能重新分的藥（藥水、外用、需要時吃…）、直立式藥盒：一定留原袋；其他照家屬的選擇，沒選就照建議
   const lockedBag = (m) => o.box === 'rack' || !(m.slots || []).length || !!(bagReason(m) && !bagReason(m).prn);
-  // 每一種藥要家屬自己選「重新分」或「留原袋」（可以按「照 AI 建議」一次選好）；AI 只建議
+  // 每一種藥要家屬自己選「重新分」或「留原袋」（可以按「照建議」一次選好）；系統只建議
   const per = {};
   inUse.forEach((m) => { if (lockedBag(m)) per[m.id] = 'bag'; else if (override[m.id]) per[m.id] = override[m.id]; });
   const unchosen = inUse.filter((m) => !per[m.id]);
@@ -4141,10 +4158,11 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <div className="flex gap-2 text-sm">{[[false, '今天開始吃'], [true, '明天開始吃']].map(([v, l]) => <button key={l} onClick={() => setOpt('startTomorrow', v)} className={`flex-1 py-2 rounded-xl font-bold ${o.startTomorrow === v ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-700'}`}>第 1 格：{l}</button>)}</div>
 
             <div className="rounded-2xl bg-blue-50 border-2 border-blue-200 p-4 space-y-2">
-              <div className="text-lg font-black text-blue-900">AI 建議：{METHOD_TEXT[methodOf(rec.per, inUse.map((m) => m.id))]}</div>
-              <div className="text-sm text-blue-900">{rec.why}。<b>建議僅供參考，每一種藥請自己選「重新分」或「留原袋」</b>（可以按「照 AI 建議」一次選好）。</div>
+              <div className="text-xs font-bold text-blue-700">依藥品特性和藥盒規則建議</div>
+              <div className="text-lg font-black text-blue-900">建議：{METHOD_TEXT[methodOf(rec.per, inUse.map((m) => m.id))]}</div>
+              <div className="text-sm text-blue-900">{rec.why}。<b>建議僅供參考，每一種藥請自己選「重新分」或「留原袋」</b>（可以按「照建議」一次選好）。</div>
               <div className="grid grid-cols-3 gap-1.5">
-                {[['split', '全部重新分'], ['bag', '全部留原袋'], ['rec', '照 AI 建議']].map(([k, l]) => {
+                {[['split', '全部重新分'], ['bag', '全部留原袋'], ['rec', '照建議']].map(([k, l]) => {
                   const free = inUse.filter((m) => !lockedBag(m));
                   const on = free.length > 0 && free.every((m) => per[m.id] === (k === 'rec' ? rec.per[m.id] || 'bag' : k));
                   return <button key={l} onClick={() => setOverride(Object.fromEntries(free.map((m) => [m.id, k === 'rec' ? rec.per[m.id] || 'bag' : k])))} className={`py-2 rounded-xl text-sm font-black ${on ? 'bg-blue-600 text-white' : 'bg-white text-blue-700 border-2 border-blue-200'}`}>{l}</button>;
@@ -4157,7 +4175,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 const locked = lockedBag(m);
                 return (
                   <div key={m.id} className="flex items-center justify-between gap-2 bg-white rounded-xl p-2">
-                    <div className="min-w-0"><div className="font-bold text-gray-900 text-sm">{m.name}</div><div className="text-xs text-gray-500">{b ? b.why : !per[m.id] ? `還沒選・AI 建議${rec.per[m.id] === 'split' ? '重新分' : '留原袋'}` : per[m.id] === 'split' ? '重新分' : '留原袋'}</div></div>
+                    <div className="min-w-0"><div className="font-bold text-gray-900 text-sm">{m.name}</div><div className="text-xs text-gray-500">{b ? b.why : !per[m.id] ? `還沒選・建議${rec.per[m.id] === 'split' ? '重新分' : '留原袋'}` : per[m.id] === 'split' ? '重新分' : '留原袋'}</div></div>
                     <div className="flex shrink-0 rounded-lg overflow-hidden border border-gray-200 text-xs font-black">
                       {[['split', '重新分'], ['bag', '留原袋']].map(([k, l]) => (
                         <button key={k} disabled={locked && k === 'split'} onClick={() => setOverride((x) => ({ ...x, [m.id]: k }))} className={`px-2 py-1.5 ${per[m.id] === k ? 'bg-blue-600 text-white' : locked && k === 'split' ? 'bg-gray-50 text-gray-300' : 'bg-white text-gray-600'}`}>{l}</button>
@@ -5924,6 +5942,84 @@ const LineBackup = () => {
       ) : (
         <p className="text-sm text-gray-700">在 LINE 加「用藥小幫手」好友後，傳：<span className="font-mono bg-gray-100 rounded px-2 py-0.5">{text}</span></p>
       )}
+    </div>
+  );
+};
+// 另一位家人到吃藥時間，也在這支手機提醒（每一輪響一次，標題寫出是誰）
+const watchOn = (pf) => rawLs.get(`medcare-watch:${pf.key.slice(0, 8)}`) === '1';
+const setWatch = async (pf, on) => {
+  try {
+    if (!pushSupported()) return '這支手機的瀏覽器不支援通知';
+    const reg = await registerSW();
+    let sub = await reg?.pushManager.getSubscription();
+    if (on && !sub) {
+      if ((await Notification.requestPermission()) !== 'granted') return '通知被封鎖了，請到手機設定允許通知';
+      const { enabled, publicKey } = await (await fetch('/api/push/key', { headers: { 'x-medcare-key': pf.key } })).json();
+      if (!enabled || !reg) return '伺服器還沒開啟推播';
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(publicKey) });
+    }
+    if (!sub) { rawLs.set(`medcare-watch:${pf.key.slice(0, 8)}`, ''); return ''; }
+    const r = await fetch(on ? '/api/push/subscribe' : '/api/push/unsubscribe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-medcare-key': pf.key },
+      body: JSON.stringify(on ? { role: 'watch', subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120), deviceId: DEVICE_ID } : { endpoint: sub.endpoint, role: 'watch' }),
+    });
+    if (!r.ok) return '設定沒有成功，請再試一次';
+    rawLs.set(`medcare-watch:${pf.key.slice(0, 8)}`, on ? '1' : '');
+    return '';
+  } catch (e) { return '設定沒有成功，請再試一次'; }
+};
+// 大字的今天畫面：同時看到我照顧的家人今天每一次吃藥的狀況，可以幫他記錄「吃了」
+const PeopleToday = ({ toast }) => {
+  const [profiles] = useState(() => getProfiles().filter((x) => x.key !== ACCESS_KEY));
+  const [info, setInfo] = useState({});
+  const [, force] = useState(0);
+  const load = useCallback(() => profiles.forEach((x) => loadPerson(x).then((r) => setInfo((m) => ({ ...m, [x.key]: r })))), [profiles]);
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
+  if (!profiles.length) return null;
+  const mark = async (pf, d) => {
+    try {
+      const r = await fetch('/api/taken', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-medcare-key': pf.key }, body: JSON.stringify({ slot: d.key, source: 'family' }) });
+      if (!r.ok) throw new Error();
+      toast?.(`已記錄：${pf.label || '家人'}${d.label}的藥吃了`);
+      load();
+    } catch (e) { toast?.('記錄沒有成功，請再試一次'); }
+  };
+  const ST = { taken: ['✓ 已吃', 'text-green-700'], missed: ['漏服', 'text-red-600'], due: ['到時間了，還沒吃', 'text-amber-700'], upcoming: ['還沒到', 'text-gray-500'], before: ['開始記錄前', 'text-gray-400'], untracked: ['', 'text-gray-400'] };
+  return (
+    <div className="space-y-3">
+      <h2 className="text-2xl font-black text-gray-800">我照顧的家人今天</h2>
+      {profiles.map((pf) => {
+        const r = info[pf.key];
+        const w = watchOn(pf);
+        return (
+          <div key={pf.key} className="bg-white rounded-[1.5rem] p-4 shadow-sm border border-gray-100 space-y-2">
+            <div className="flex items-center gap-3">
+              <span className="w-12 h-12 rounded-full text-white text-xl font-black flex items-center justify-center shrink-0" style={{ backgroundColor: profileColor(pf.key) }}>{(pf.label || '家').slice(0, 1)}</span>
+              <span className="flex-1 min-w-0 text-2xl font-black text-gray-900">{pf.label || '家人'}</span>
+              <button onClick={() => switchProfile(pf, { manage: true })} className="px-3 py-2 rounded-xl bg-gray-100 font-bold text-gray-700">打開 ›</button>
+            </div>
+            {!r ? <div className="text-gray-400 font-bold">讀取中…</div>
+              : r.gone ? <div className="text-gray-500 font-bold">這支手機已經不能看他的藥了</div>
+              : r.locked ? <div className="text-amber-700 font-bold">這支手機還沒有他的鑰匙，請重新加入</div>
+              : r.error ? <div className="text-gray-500 font-bold">現在連不上，等一下會再試</div>
+              : !r.doses?.length ? <div className="text-gray-500 font-bold">今天沒有要吃的藥</div>
+              : r.doses.map((d) => {
+                const [t, c] = ST[d.status] || ['', 'text-gray-500'];
+                return (
+                  <div key={d.key} className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-2">
+                    <span className="text-lg font-black text-gray-900 w-14 shrink-0">{d.time}</span>
+                    <span className="flex-1 min-w-0"><span className="block text-lg font-bold text-gray-800">{d.label}</span><span className={`block text-base font-bold ${c}`}>{t}</span></span>
+                    {(d.status === 'due' || d.status === 'missed') && <button onClick={() => mark(pf, d)} className="px-3 py-2 rounded-xl bg-blue-600 text-white font-black shrink-0">他吃了</button>}
+                  </div>
+                );
+              })}
+            <label className="flex items-center gap-2 text-base font-bold text-gray-700 pt-1 cursor-pointer">
+              <input type="checkbox" className="w-6 h-6" checked={w} onChange={async (e) => { const err = await setWatch(pf, e.target.checked); if (err) toast?.(err); force((n) => n + 1); }} />
+              {pf.label || '家人'}到吃藥時間，也在這支手機提醒我
+            </label>
+          </div>
+        );
+      })}
     </div>
   );
 };

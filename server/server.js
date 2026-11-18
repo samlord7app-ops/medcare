@@ -282,7 +282,7 @@ async function pushTo(T, role, payload, ttl = 3600) {
   let sent = 0;
   await Promise.all(targets.map(async (s) => {
     try {
-      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role}` }), { TTL: ttl, urgency: 'high' });
+      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role === 'watch' ? 'elder' : role}` }), { TTL: ttl, urgency: 'high' });
       sent++; countStat('push');
     } catch (err) {
       countStat('pushFail');
@@ -432,7 +432,7 @@ function startBurst(T, x, k, round) {
   const payload = {
     title: late ? `${what}的藥還沒吃喔（第 ${round} 輪提醒）` : `${label(T) === '我' ? '' : `${label(T)}，`}${what}的藥時間到了`,
     body: `${where}有 ${x.meds.length} 種藥要吃，點這裡看要吃哪些。`,
-    kind: late ? 'late' : 'dose', slot: x.key, tag: `dose-${k}-${x.key}`, round,
+    kind: late ? 'late' : 'dose', slot: x.key, tag: `dose-${T.meta.accessKey.slice(0, 8)}-${k}-${x.key}`, round,
   };
   const b = { n: 0, timer: null };
   const ring = async () => {
@@ -443,6 +443,8 @@ function startBurst(T, x, k, round) {
     b.n += 1;
     // 每秒一則：只留 30 秒有效，晚到的就丟掉，不會在吃完之後才冒出來
     await pushTo(T, 'elder', { ...payload, ring: b.n }, 30);
+    // 照顧的人（選了「到時間也提醒我」）：每一輪只響一次，標題寫出是誰
+    if (b.n === 1) await pushTo(T, 'watch', { ...payload, title: late ? `${label(T)}：${what}的藥還沒吃（第 ${round} 輪）` : `${label(T)}：${what}的藥時間到了`, watch: true }, 600);
   };
   b.timer = setInterval(ring, 1000);
   T.bursts.set(x.key, b);
@@ -480,7 +482,7 @@ async function tick(T) {
         events: addEvent(dd.events, { type: 'missed', slot: x.key }),
       }));
       await notify(T, 'family', { title: `${label(T)}${what}的藥漏服`, body: `${time} 的藥超過 ${d.settings.graceMin} 分鐘仍未服用。`, kind: 'missed', slot: x.key, tag: `missed-${k}-${x.key}` });
-      await notify(T, 'elder', { title: `${what}的藥還沒吃`, body: '已經通知家人。要不要補吃，請先問家人或藥師。', kind: 'missed', slot: x.key, tag: `dose-${k}-${x.key}` });
+      await notify(T, 'elder', { title: `${what}的藥還沒吃`, body: '已經通知家人。要不要補吃，請先問家人或藥師。', kind: 'missed', slot: x.key, tag: `dose-${T.meta.accessKey.slice(0, 8)}-${k}-${x.key}` });
       continue;
     }
 
@@ -1437,10 +1439,22 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/push/key') return send(res, 200, { enabled: !!webpush, publicKey: vapid?.publicKey || '' });
     if (p === '/api/push/subscribe' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      if (!body.subscription?.endpoint || !['elder', 'family'].includes(body.role)) return send(res, 400, { error: 'bad request' });
-      // 長輩只留「最後打開的那一個」：同一支手機的瀏覽器分頁和加到主畫面的 App 是兩個訂閱，不然每次提醒都會跳兩則
-      const keep = T.subs.filter((s) => s.subscription.endpoint !== body.subscription.endpoint && !(body.role === 'elder' && s.role === 'elder'));
-      T.subs = [...keep, { role: body.role, subscription: body.subscription, device: String(body.device || '').slice(0, 160), at: new Date().toISOString() }];
+      if (!body.subscription?.endpoint || !['elder', 'family', 'watch'].includes(body.role)) return send(res, 400, { error: 'bad request' });
+      // 長輩有兩台裝置（手機＋平板）：兩台都響。
+      // 只有「同一台裝置」重複登記才只留最新的（例如同一支手機的瀏覽器和加到主畫面的 App，不然每次提醒會跳兩則）
+      const dev = String(body.device || '').slice(0, 160);
+      const did = String(body.deviceId || '').slice(0, 40);
+      const model = (dev.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || '';
+      const sameDevice = (x) => (did && x.deviceId === did) || (model && x.model === model);
+      const keep = T.subs.filter((x) => !(x.subscription.endpoint === body.subscription.endpoint && ((x.role === 'watch') === (body.role === 'watch'))) && !(x.role === body.role && body.role === 'elder' && sameDevice(x)));
+      T.subs = [...keep, { role: body.role, subscription: body.subscription, device: dev, deviceId: did, model, at: new Date().toISOString() }];
+      writeJSON(subsFile(T.meta.id), T.subs);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/push/unsubscribe' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.endpoint) return send(res, 400, { error: 'bad request' });
+      T.subs = T.subs.filter((x) => !(x.subscription.endpoint === body.endpoint && (!body.role || x.role === body.role)));
       writeJSON(subsFile(T.meta.id), T.subs);
       return send(res, 200, { ok: true });
     }
