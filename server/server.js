@@ -282,7 +282,7 @@ async function pushTo(T, role, payload, ttl = 3600) {
   let sent = 0;
   await Promise.all(targets.map(async (s) => {
     try {
-      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role === 'watch' ? 'elder' : role}` }), { TTL: ttl, urgency: 'high' });
+      await webpush.sendNotification(s.subscription, JSON.stringify({ ...payload, key: T.meta.accessKey, url: `/?key=${encodeURIComponent(T.meta.accessKey)}#${role === 'watch' ? 'family' : role}` }), { TTL: ttl, urgency: 'high' });
       sent++; countStat('push');
     } catch (err) {
       countStat('pushFail');
@@ -409,13 +409,13 @@ async function lineLateFollowup(T, k) {
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
 // 規則（都從「吃藥時間」算起）：
 //   ・長輩：吃藥時間開始響第 1 輪；之後每隔「未服用每隔（分）再提醒」開始下一輪（從上一輪「開始」算）
-//     每一輪＝家屬設定：只響一次，或同一則通知每 1 秒重響、連續 10 秒（通知欄永遠只有一則）
+//     每一輪＝家屬設定：只響一次，或同一則通知每 1 秒重響、連續 15 秒（通知欄永遠只有一則）
 //   ・家屬「還沒吃」：吃藥時間＋再提醒分鐘數（第 2 輪開始時），只發一次
 //   ・判定漏服：吃藥時間＋判定漏服分鐘數
 //   ・「等一下」：延後期間不響；延後時間到響一輪，之後照原本的輪次時間
 //   ・任何地方記錄吃了、延後、或判定漏服，正在響的那一輪立刻停
-// 每一輪響幾秒：家屬在設定選「只響一次」（1）或「連續響 10 秒」（10，預設）
-const ringSecOf = (d) => (Number(d?.settings?.ringSec) === 1 ? 1 : 10);
+// 每一輪響幾秒：家屬在設定選「只響一次」（1）或「每秒響一次、連續 15 秒」（15，預設）
+const ringSecOf = (d) => (Number(d?.settings?.ringSec) === 1 ? 1 : 15);
 const repeatMinOf = (d) => Math.max(2, Number(d.settings?.repeatMin || 5));
 // 正在響的那一輪：key → { timer, n }
 function stopBurst(T, key) {
@@ -761,6 +761,7 @@ const RX_PROMPT = `你是逐字抄寫員。照片是台灣的處方箋或藥袋�
    - nameEvidence：藥名所在那一行的原文，照抄。
    - usageEvidence：「用法／用法用量／Instruction」欄位或該藥用法的原文，照抄（例如「口服 每晚使用 每次1粒」）。照片上沒有就填空字串。
    - daysEvidence：寫天數的原文（例如「天數 30天」「共14天」），沒有就填空字串。
+   - quantityEvidence：寫這種藥總共給多少的原文（例如「總量 84粒」「總量 666 ML」「數量 28」），沒有就填空字串。
    - freq：依 usageEvidence 判斷的代碼 QD／QAM／QN／HS／BID／TID／QID／QOD／QW／PRN；原文看不出來就填空字串。
 3. 絕對不要根據藥名、病名或常識推測用法。照片上沒有寫的資訊一律留空。
 4. 如果照片不是處方箋或藥袋，medications 回傳空陣列。`;
@@ -774,7 +775,7 @@ const RX_SCHEMA = {
         type: 'OBJECT',
         properties: {
           name: { type: 'STRING' }, nameEvidence: { type: 'STRING' }, usageEvidence: { type: 'STRING' },
-          daysEvidence: { type: 'STRING' }, freq: { type: 'STRING' },
+          daysEvidence: { type: 'STRING' }, quantityEvidence: { type: 'STRING' }, freq: { type: 'STRING' },
         },
         required: ['name', 'nameEvidence', 'usageEvidence', 'daysEvidence', 'freq'],
       },
@@ -800,7 +801,7 @@ async function parsePrescriptionAI(imageB64, mime) {
   const str = (v, n) => String(v || '').slice(0, n);
   const meds = (parsed.medications || []).filter((m) => m && m.name).slice(0, 20).map((m) => ({
     name: str(m.name, 80), nameEvidence: str(m.nameEvidence, 120), usageEvidence: str(m.usageEvidence, 160),
-    daysEvidence: str(m.daysEvidence, 40), freq: str(m.freq, 4).toUpperCase(),
+    daysEvidence: str(m.daysEvidence, 40), quantityEvidence: str(m.quantityEvidence, 40), freq: str(m.freq, 4).toUpperCase(),
   }));
   const lines = (parsed.lines || []).map((l) => str(l, 200)).slice(0, 120);
   return { medications: meds, lines };
@@ -834,6 +835,7 @@ function normVisionResult(j) {
       nameEvidence: pickStr(m, ['nameEvidence', 'raw_name', 'original_name', 'raw'], 120) || name,
       usageEvidence: [usage, ...[dose, freq, meal].filter((x) => x && !usage.includes(x))].filter(Boolean).join(' ').slice(0, 240),
       daysEvidence: days, dose, freqText: freq, mealText: meal,
+      quantityEvidence: pickStr(m, ['quantity', 'qty', 'total', 'total_quantity', 'totalQuantity', 'amount_total', '總量', '數量'], 40),
       notes: pickStr(m, ['notes', 'note', 'precautions', 'precaution', 'cautions', 'caution', 'warnings', 'warning', 'attention', 'side_effects', 'sideEffects', '注意事項', '警語', '副作用'], 300),
       look: pickStr(m, ['appearance', 'look', 'shape_color', 'shapeColor', '外觀', 'imprint', 'description'], 120),
       ingredient: pickStr(m, ['ingredient', 'ingredients', 'generic_name', 'genericName', '成分', '主成分', '學名'], 120),
@@ -1444,8 +1446,9 @@ const server = http.createServer(async (req, res) => {
       // 只有「同一台裝置」重複登記才只留最新的（例如同一支手機的瀏覽器和加到主畫面的 App，不然每次提醒會跳兩則）
       const dev = String(body.device || '').slice(0, 160);
       const did = String(body.deviceId || '').slice(0, 40);
-      const model = (dev.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || '';
-      const sameDevice = (x) => (did && x.deviceId === did) || (model && x.model === model);
+      // 只用 App 自己產生的裝置代號判斷是不是同一台（新版 Chrome 的瀏覽器資訊每台都寫「K」，不能用來分辨）
+      const model = '';
+      const sameDevice = (x) => !!did && x.deviceId === did;
       const keep = T.subs.filter((x) => !(x.subscription.endpoint === body.subscription.endpoint && ((x.role === 'watch') === (body.role === 'watch'))) && !(x.role === body.role && body.role === 'elder' && sameDevice(x)));
       T.subs = [...keep, { role: body.role, subscription: body.subscription, device: dev, deviceId: did, model, at: new Date().toISOString() }];
       writeJSON(subsFile(T.meta.id), T.subs);
