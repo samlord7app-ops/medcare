@@ -409,13 +409,13 @@ async function lineLateFollowup(T, k) {
 // ---------- 排程：時間到提醒、未服用再提醒、漏服通知 ----------
 // 規則（都從「吃藥時間」算起）：
 //   ・長輩：吃藥時間開始響第 1 輪；之後每隔「未服用每隔（分）再提醒」開始下一輪（從上一輪「開始」算）
-//     每一輪＝家屬設定：只響一次，或同一則通知每 1 秒重響、連續 15 秒（通知欄永遠只有一則）
+//     每一輪＝家屬設定：只響一次，或同一則通知每 1 秒重響、連續 30 秒（通知欄永遠只有一則）
 //   ・家屬「還沒吃」：吃藥時間＋再提醒分鐘數（第 2 輪開始時），只發一次
 //   ・判定漏服：吃藥時間＋判定漏服分鐘數
 //   ・「等一下」：延後期間不響；延後時間到響一輪，之後照原本的輪次時間
 //   ・任何地方記錄吃了、延後、或判定漏服，正在響的那一輪立刻停
-// 每一輪響幾秒：家屬在設定選「只響一次」（1）或「每秒響一次、連續 15 秒」（15，預設）
-const ringSecOf = (d) => (Number(d?.settings?.ringSec) === 1 ? 1 : 15);
+// 每一輪響幾秒：家屬在設定選「只響一次」（1）或「每秒響一次、連續 30 秒」（30，預設；舊設定的 15 也當 30）
+const ringSecOf = (d) => (Number(d?.settings?.ringSec) === 1 ? 1 : 30);
 const repeatMinOf = (d) => Math.max(2, Number(d.settings?.repeatMin || 5));
 // 正在響的那一輪：key → { timer, n }
 function stopBurst(T, key) {
@@ -507,9 +507,9 @@ async function tick(T) {
     }
     if (round > st.round) {
       st.round = round;
-      // 伺服器剛重開、這一輪已經過了一大半：不補響（下一輪照常）
-      const intoRound = elapsed - (round - 1) * repeatMs;
-      if (intoRound <= ringSecOf(d) * 1000 + 15000) startBurst(T, x, k, round);
+      // 伺服器剛重開（休眠被叫醒、重新部署）時，這一輪可能已經過了一段時間：
+      // 以前會跳過這一輪，長輩就要多等一輪才聽到；現在只要還沒吃、還沒判定漏服，就馬上補響
+      startBurst(T, x, k, round);
     }
   }
   await lineMissedSummary(T, k);

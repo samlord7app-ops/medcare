@@ -353,7 +353,7 @@ const SOUND = { muted: false };
 // 網頁的聲音真的有出來嗎（手機規定要先碰過畫面，沒碰過的話網頁是無聲的）
 const AUDIO = { running: false };
 // 連續響幾秒：嗶聲每 0.6 秒一次，響完再念
-const ringBeeps = (sec) => (Number(sec) === 1 ? 2 : Math.round((Number(sec) || 15) / 0.6));
+const ringBeeps = (sec) => (Number(sec) === 1 ? 2 : Math.round((Number(sec) || 30) / 0.6));
 const triggerAudio = (text, beeps = 1) => {
   if (SOUND.muted) {
     try { navigator.vibrate?.(beeps > 3 ? Array.from({ length: Math.min(30, beeps) }, (_, i) => (i % 2 ? 200 : 400)) : beeps > 1 ? [400, 150, 400, 150, 400] : [300]); } catch (e) {}
@@ -444,7 +444,7 @@ const defaultData = () => ({
     slots: { ...DEFAULT_SLOT_TIMES },
     graceMin: 30,     // 超過幾分鐘仍未服用 → 判定漏服並通知家屬
     repeatMin: 5,     // 未服用時每隔幾分鐘再提醒一次
-    ringSec: 15,      // 每一輪提醒：1＝只響一次，15＝每秒響一次、連續 15 秒
+    ringSec: 30,      // 每一輪提醒：1＝只響一次，30＝每秒響一次、連續 30 秒
     snoozeMin: 10,    // 按「等一下」延後幾分鐘
     preMin: 30,       // 飯前的藥：比用餐時間提早幾分鐘提醒
     postMin: 30,      // 飯後的藥：用餐時間之後幾分鐘提醒
@@ -1320,20 +1320,20 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
 
   // 從通知點進來時，手機規定要先碰一下畫面才能出聲：碰一下才開始念
   const [armed, setArmed] = useState(!alarm.fromNotice);
-  // 每一輪：家屬設定「只響一次」或「連續響 15 秒」，響完念一次；下一輪照「未服用每隔幾分鐘再提醒」
-  const ringSec = Number(data.settings.ringSec) === 1 ? 1 : 15;
+  // 每一輪：家屬設定「只響一次」或「連續響 30 秒」，響完念一次；下一輪照「未服用每隔幾分鐘再提醒」
+  const ringSec = Number(data.settings.ringSec) === 1 ? 1 : 30;
   useEffect(() => {
     if (!armed) return undefined;
     triggerAudio(speech, ringBeeps(ringSec));
     return () => { stopSpeech(); };
   }, [speech, alarm.kind, muted, armed, ringSec]);
-  // 這個畫面開著時，告訴 sw.js：同一杯的每秒通知先不要出聲，免得和這裡的鈴聲、語音疊在一起
+  // 長輩自己按了靜音時，告訴 sw.js：同一杯的每秒通知先不要出聲。
+  // 其他情況通知一律照常響（就算這個畫面開著）：手機媒體音量可能被調小，網頁的鈴聲聽不到，寧可多響也不要漏聽
   useEffect(() => {
     if (!doseKey || alarm.kind === 'call') return undefined;
     const tag = `dose-${NS}-${dateKey()}-${doseKey}`;
     const beat = () => {
-      // 只有這個畫面真的在出聲（或長輩自己選了靜音）才請通知安靜；網頁沒聲音時，通知照常每秒響
-      try { if (document.visibilityState === 'visible' && (SOUND.muted || AUDIO.running)) navigator.serviceWorker?.controller?.postMessage({ type: 'alarm-visible', tag }); } catch (e) {}
+      try { if (document.visibilityState === 'visible' && SOUND.muted) navigator.serviceWorker?.controller?.postMessage({ type: 'alarm-visible', tag }); } catch (e) {}
     };
     beat();
     const t = setInterval(beat, 2000);
@@ -5650,8 +5650,8 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BellIcon className="w-5 h-5" />長輩手機的提醒鈴聲</h2>
               <div className="grid grid-cols-2 gap-2">
-                {[[1, '只響一次', '響一下、念一次'], [15, '每秒響一次，連續 15 秒', '比較不會錯過（建議）']].map(([k, l, d]) => {
-                  const on = (Number(data.settings.ringSec) === 1 ? 1 : 15) === k;
+                {[[1, '只響一次', '響一下、念一次'], [30, '每秒響一次，連續 30 秒', '比較不會錯過（建議）']].map(([k, l, d]) => {
+                  const on = (Number(data.settings.ringSec) === 1 ? 1 : 30) === k;
                   return (
                     <button key={k} onClick={() => setSetting('ringSec', k)} className={`rounded-xl p-3 text-left border-2 ${on ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
                       <div className="font-black text-gray-900">{l}{on ? '（使用中）' : ''}</div>
