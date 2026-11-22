@@ -5821,12 +5821,13 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
 //                                 入口
 // =========================================================================
 // 掃碼加入：這支手機輸入 6 位數字（或掃 QR 碼），等對方按同意，就拿到鑰匙
-const JoinPanel = ({ initial = '', onCancel, light = false }) => {
+const JoinPanel = ({ initial = '', onCancel, light = false, scanFirst = false }) => {
   const [c, setC] = useState(initial);
   const [name, setName] = useState(() => rawLs.get('medcare-myname') || '');
   const [st, setSt] = useState({ step: 'enter' });   // enter | waiting | error
   const [scan, setScan] = useState(false);
   const [skipIos, setSkipIos] = useState(false);
+  const [showCode, setShowCode] = useState(!scanFirst || !!initial);
   const run = useRef(0);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -5943,13 +5944,15 @@ const JoinPanel = ({ initial = '', onCancel, light = false }) => {
           <label className="block"><span className="font-bold text-gray-700">你的稱呼</span>
             <input value={name} onChange={(e) => setName(e.target.value)} maxLength={20} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 mt-1" placeholder="例如：女兒小美、媽媽" aria-label="你的稱呼" />
           </label>
-          {/^\d{0,6}$/.test(c) ? (
+          {scanFirst && canScan && <button onClick={() => { if (!name.trim()) { setSt({ step: 'enter', error: '請先填你的稱呼，對方才知道是誰要加入' }); return; } setSt({ step: 'enter' }); openScan(); }} className="w-full bg-blue-600 text-white font-black py-3 rounded-2xl text-lg">📷 用相機掃 QR 碼</button>}
+          {scanFirst && !showCode && <button onClick={() => setShowCode(true)} className="w-full text-sm text-gray-500 underline">{canScan ? '掃不到？改輸入對方畫面上的 6 位數字' : '輸入對方畫面上的 6 位數字'}</button>}
+          {!showCode ? null : /^\d{0,6}$/.test(c) ? (
             <label className="block"><span className="font-bold text-gray-700">對方畫面上的 6 位數字</span>
               <input value={c} onChange={(e) => setC(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5 mt-1 text-center text-3xl font-black tracking-widest" placeholder="000000" aria-label="6 位數字" />
             </label>
           ) : <p className="text-sm text-gray-600">已經讀到 QR 碼，填好稱呼後按「加入」。</p>}
-          <button onClick={() => start()} disabled={!name.trim() || (/^\d*$/.test(c) && c.length !== 6)} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl text-lg">加入</button>
-          {canScan && <button onClick={openScan} className="w-full bg-blue-50 text-blue-700 font-black py-3 rounded-2xl">📷 改用相機掃 QR 碼</button>}
+          {showCode && <button onClick={() => start()} disabled={!name.trim() || (/^\d*$/.test(c) && c.length !== 6)} className={`w-full ${scanFirst ? 'bg-gray-800' : 'bg-blue-600'} disabled:bg-gray-300 text-white font-black py-3 rounded-2xl text-lg`}>加入（對方按同意後連上）</button>}
+          {!scanFirst && canScan && <button onClick={openScan} className="w-full bg-blue-50 text-blue-700 font-black py-3 rounded-2xl">📷 改用相機掃 QR 碼</button>}
           {onCancel && <button onClick={onCancel} className="w-full text-sm text-gray-500 underline">取消</button>}
         </>
       )}
@@ -6328,6 +6331,37 @@ const FamilyHub = ({ serverMode, toast }) => {
 };
 
 // =========================================================================
+// 用家庭密碼打開家屬版：知道家庭密碼的人就不用再輸入家屬數字密碼（和「不設密碼直接開始」一樣）
+const passNoPin = async () => {
+  const role = IS_SELF ? 'self' : window.location.hash === '#family' ? 'family' : 'elder';
+  let name = '';
+  try { name = (await (await api('/api/info')).json()).label || ''; } catch (e) {}
+  if (role === 'elder') return name;
+  const old = getProfiles().find((x) => x.key === ACCESS_KEY);
+  saveProfile({ key: ACCESS_KEY, role, label: old?.label || name, noPin: true });
+  return name;
+};
+// 這支手機還沒連上：直接輸入家庭密碼（最主要的方式）
+const PassQuick = ({ unlock }) => {
+  const [pass, setPass] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async () => {
+    setError(''); setBusy(true);
+    await passNoPin();
+    const ok = await unlock(pass).catch(() => false);
+    setBusy(false);
+    if (!ok) setError('家庭密碼不正確，請再試一次');
+  };
+  return (
+    <div className="bg-white text-gray-800 rounded-[1.5rem] p-5 max-w-md w-full space-y-3">
+      <p className="text-lg font-black">輸入家庭密碼</p>
+      <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && pass && !busy && submit()} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2.5" placeholder="家庭密碼" aria-label="家庭密碼" autoComplete="current-password" />
+      {error && <div className="bg-red-50 text-red-700 rounded-xl p-3 text-sm font-bold">{error}</div>}
+      <button onClick={submit} disabled={busy || !pass} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-3 rounded-2xl text-lg">{busy ? '處理中…' : '開啟'}</button>
+    </div>
+  );
+};
 // 第一次使用／這支手機還沒連上：預設不用密碼（鑰匙由手機產生、用掃碼交接）；舊的家庭密碼方式還留著
 const PassGate = ({ mode, unlock }) => {
   const first = mode === 'setpass';
@@ -6364,11 +6398,11 @@ const PassGate = ({ mode, unlock }) => {
             </>
           ) : (
             <>
-              <p className="font-bold">不用設定密碼。藥名、劑量、紀錄會在這支手機上加密才傳到雲端，雲端只看得到「幾點提醒、吃了沒」。</p>
-              <p className="text-sm text-gray-700">鑰匙存在這支手機裡。之後要讓家人或長輩的手機連上，到「家人」頁產生 QR 碼給對方掃。</p>
-              <p className="text-xs text-gray-500">按「開始使用」即表示您已閱讀並同意<a href="/privacy" target="_blank" rel="noopener" className="text-blue-600 underline">隱私說明與免責聲明</a>。</p>
-              <button onClick={quickStart} disabled={starting} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-4 rounded-2xl text-lg">{starting ? '準備中…' : '開始使用'}</button>
-              <button onClick={() => setLegacy(true)} className="w-full text-sm text-gray-500 underline">改用家庭密碼（舊的方式）</button>
+              <p className="font-bold">藥名、劑量、紀錄會在這支手機上加密才傳到雲端，雲端只看得到「幾點提醒、吃了沒」。</p>
+              <p className="text-sm text-gray-700">建議設定一組<b>家庭密碼</b>：之後家人或長輩的手機，輸入密碼或掃 QR 碼就能連上。</p>
+              <button onClick={() => setLegacy(true)} disabled={starting} className="w-full bg-blue-600 disabled:bg-gray-300 text-white font-black py-4 rounded-2xl text-lg">設定家庭密碼，開始使用</button>
+              <button onClick={quickStart} disabled={starting} className="w-full bg-gray-100 text-gray-800 font-bold py-3 rounded-2xl">{starting ? '準備中…' : '不設密碼，直接開始'}</button>
+              <p className="text-xs text-gray-500">不設密碼時，鑰匙只存在這支手機，其他手機要由你按「同意」才能連上。開始使用即表示您已閱讀並同意<a href="/privacy" target="_blank" rel="noopener" className="text-blue-600 underline">隱私說明與免責聲明</a>。</p>
             </>
           )}
         </div>
@@ -6380,9 +6414,11 @@ const PassGate = ({ mode, unlock }) => {
       <div className="min-h-screen bg-blue-600 text-white flex flex-col items-center justify-center p-6">
         <LockIcon className="w-14 h-14 mb-3" />
         <h1 className="text-3xl font-black mb-1 text-center">這支手機還沒連上</h1>
-        <p className="mb-4 text-center opacity-90">請已經在用的家人到「家人」頁產生 QR 碼</p>
-        <JoinPanel />
-        <button onClick={() => setLegacy(true)} className="mt-4 text-sm underline opacity-90">我有家庭密碼，改用密碼</button>
+        <p className="mb-4 text-center opacity-90">輸入家庭密碼，或掃家人給你的 QR 碼</p>
+        <PassQuick unlock={unlock} />
+        <p className="my-3 text-sm font-bold opacity-90">沒有家庭密碼？請家人到「家人」頁產生 QR 碼</p>
+        <JoinPanel scanFirst />
+        <button onClick={() => setLegacy(true)} className="mt-4 text-sm underline opacity-90">忘記家庭密碼？</button>
       </div>
     );
   }
@@ -6403,6 +6439,9 @@ const PassGateLegacy = ({ mode, unlock, onBack }) => {
       if (pass !== pass2) { setError('兩次輸入的密碼不一樣'); return; }
     }
     setBusy(true);
+    const name = await passNoPin();
+    // 新開通的家庭第一次設定密碼：從空白開始，稱呼用開通時填的（不要帶範例藥）
+    if (first) { FRESH.on = true; FRESH.name = IS_SELF ? '我' : name; }
     const ok = await unlock(pass, { reset }).catch(() => false);
     setBusy(false);
     if (!ok) setError('家庭密碼不正確，請再試一次');
