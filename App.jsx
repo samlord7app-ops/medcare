@@ -3681,9 +3681,14 @@ const REFILL_BOX = [
   { k: '7', label: '7 格藥盒', sub: '一天一格' },
   { k: '28', label: '28 格藥盒', sub: '7 天 × 早中晚睡前' },
   { k: 'custom', label: '其他藥盒', sub: '照藥盒、填有幾格（例如 4 格）' },
+  { k: 'wifi', label: 'Wi-Fi 智慧藥盒', sub: '照藥盒的排和格分，到時間那一格會亮' },
 ];
 // 藥盒最多幾格（沒有藥盒、直立式不限）
 const boxCapacity = (o) => (o.box === '7' ? 7 : o.box === '28' ? 28 : o.box === 'custom' ? Math.max(1, Number(o.boxCells) || 0) : Infinity);
+// Wi-Fi 智慧藥盒：第 r 排（一天）第 c 格的號碼＝r × 每排格數 ＋ c ＋ 1（跟藥盒燈號的格子編號一樣，只是從 1 數）
+const weekdayOf = (day) => new Date(`${day}T00:00:00`).getDay();
+// 補藥這幾天，哪幾天藥盒沒有那一排（例如藥盒只排了週日、週一）
+const wifiUncoveredDays = (o, start) => Array.from({ length: o.days || 0 }, (_, i) => shiftDay(start, i)).filter((day) => !(o.wbox?.rows || []).includes(weekdayOf(day)));
 // 不適合拆出來拆開分的藥：回傳原因
 const bagReason = (m) => {
   const t = `${m.name || ''} ${m.dose || ''} ${m.notes || ''} ${m.look || ''}`;
@@ -3706,7 +3711,7 @@ const recommendRefill = (meds, o) => {
   const times = new Set(orals.flatMap((m) => m.slots || [])).size;
   let mode = 'split'; let why = '';
   if (o.box === 'rack') { mode = 'bag'; why = '直立式藥盒是整袋放，不用拆藥'; }
-  else if (o.box === '7' || o.box === '28' || o.box === 'custom') { mode = 'split'; why = '藥盒要把藥拿出來分格'; }
+  else if (o.box === '7' || o.box === '28' || o.box === 'custom' || o.box === 'wifi') { mode = 'split'; why = '藥盒要把藥拿出來分格'; }
   else if (o.prepacked) { mode = 'bag'; why = '診所已經按時間分好藥包，不用拆，按時間排好就好'; }
   else if (o.confuse) { mode = 'split'; why = '長輩容易搞混：打開一格就是一次的量'; }
   else if (orals.length >= 5 && times >= 2) { mode = 'split'; why = `口服藥 ${orals.length} 種、一天 ${times} 次，拆開分比較不會拿錯`; }
@@ -3721,17 +3726,43 @@ const slotsText = (slots) => SLOTS.filter((s) => (slots || []).includes(s.key)).
 const noMedDates = (m) => ({ ...m, startDate: '', endDate: '' });
 
 // 排出編號的格子：拆開分的格子在前（第 1 天早上＝格 1…），整袋放的接在後面
-const buildRefillCells = (meds, per, o, settings) => {
+const buildRefillCells = (meds, per, o, settings, start = dateKey()) => {
   const split = meds.filter((m) => per[m.id] === 'split' && (m.slots || []).length);
   const bags = meds.filter((m) => !split.includes(m));
   const cells = []; let no = 0;
+  // Wi-Fi 智慧藥盒：格子固定（幾排 × 每排幾格），照日期找那一天的那一排、照時間找那一格
+  const W = o.box === 'wifi' && o.wbox ? o.wbox : null;
+  if (W && split.length) {
+    const C = W.cols.length;
+    const away = new Map();   // 藥盒沒有格子的時段：那些藥另外整袋放一格
+    for (let day = 1; day <= o.days; day++) {
+      const date = shiftDay(start, day - 1);
+      const r = W.rows.indexOf(weekdayOf(date));
+      SLOTS.forEach((s) => {
+        const inSlot = split.filter((m) => m.slots.includes(s.key));
+        if (!inSlot.length) return;
+        dosesForSlot({ meds: inSlot.map(noMedDates), settings }, s.key).forEach((x) => {
+          const c = boxColForDose(W.cols, x);
+          if (c < 0 || r < 0) { if (c < 0) x.meds.forEach((m) => away.set(m.id, m)); return; }
+          const id = r * C + c;
+          const ex = cells.find((y) => y.box === id);
+          const add = x.meds.map((m) => ({ id: m.id, qty: parseDoseNum(m.dose) }));
+          if (ex) add.forEach((a) => { const h = ex.meds.find((y) => y.id === a.id); if (h) h.qty += a.qty; else ex.meds.push(a); });
+          else cells.push({ no: id + 1, box: id, kind: 'split', day, date, stack: false, slot: W.cols[c].slot, phase: W.cols[c].ph || null, meds: add });
+        });
+      });
+    }
+    cells.sort((a, b) => a.no - b.no);
+    no = W.rows.length * C;
+    if (away.size) cells.push({ no: ++no, kind: 'bag', sig: 'away', slot: null, label: '藥盒沒有格子的時段（整袋另外放）', why: '這些藥有些時段藥盒沒有那一格', meds: [...away.values()].map((m) => ({ id: m.id })) });
+  }
   // 一天一格、飯前飯後同一格，都要家屬自己勾才會合併（系統不替家屬決定）
   const unitDay = !!o.mixSlots && o.box !== '28' && o.box !== 'rack';
   // 一格放好幾天的量（例如早上那一格放 7 天的早上藥）：格子不用乘天數，每格放「每次的量 × 天數」
   const stack = !!o.stack && o.box !== 'rack';
   const k = stack ? o.days : 1;
   const q = (m, n = 1) => (stack ? { id: m.id, qty: parseDoseNum(m.dose) * n * k, each: parseDoseNum(m.dose) * n } : { id: m.id, qty: parseDoseNum(m.dose) * n });
-  if (split.length) {
+  if (split.length && !W) {
     for (let day = 1; day <= (stack ? 1 : o.days); day++) {
       const d = stack ? null : day;
       if (unitDay) {
@@ -3811,7 +3842,7 @@ const cellWhen = (c, p, settings) => {
     return `每天${slotOf(c.slot).label}${c.phase ? phaseOf(c.phase).label : ''} ${doseTime(settings, c.slot, c.phase)}${range}`;
   }
   if (c.kind === 'split') {
-    const date = p?.start ? `（${mdText(shiftDay(p.start, c.day - 1))}）` : '';
+    const date = p?.start ? `（${mdText(shiftDay(p.start, c.day - 1))}${c.box !== undefined ? ` ${BOX_DAYS[weekdayOf(shiftDay(p.start, c.day - 1))]}` : ''}）` : '';
     if (!c.slot) return `第 ${c.day} 天${date}整天`;
     const t = doseTime(settings, c.slot, c.phase);
     return `第 ${c.day} 天${date}${slotOf(c.slot).label}${c.phase ? phaseOf(c.phase).label : ''} ${t}`;
@@ -3898,7 +3929,44 @@ const BoxMap = ({ photo, spots = [], lit = [], done = [], onTap, onPick, small =
   </div>
 );
 // 有照藥盒、也標好格子位置：用照片顯示；格子比標的多時，多出來的用一般格子圖
+// Wi-Fi 智慧藥盒：照藥盒的樣子畫（一排一天、每排幾格），有藥的格子標號碼
+const WifiGrid = ({ W, cells, lit = [], done = [], onPick }) => {
+  const C = W.cols.length;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-center text-xs" style={{ tableLayout: 'fixed' }}>
+        <thead><tr><th className="p-1" />{W.cols.map((c, i) => <th key={i} className="p-1 font-black text-gray-700">{colLabel(c)}</th>)}</tr></thead>
+        <tbody>
+          {W.rows.map((w, r) => (
+            <tr key={r}>
+              <td className="p-1 font-black text-gray-700 whitespace-nowrap">{BOX_DAYS[w]}</td>
+              {W.cols.map((_, c) => {
+                const cell = cells.find((x) => x.box === r * C + c);
+                const no = r * C + c + 1;
+                const on = lit.includes(no); const ok = done.includes(no);
+                return (
+                  <td key={c} className="p-0.5">
+                    <button type="button" disabled={!cell} onClick={() => cell && onPick?.(cell)} className={`w-full aspect-square rounded-lg text-sm font-black border-2 ${!cell ? 'bg-gray-50 border-gray-100 text-gray-300' : on ? 'bg-blue-600 border-blue-700 text-white' : ok ? 'bg-green-50 border-green-300 text-green-700' : 'bg-white border-gray-200 text-gray-700'}`}>{cell ? no : '–'}</button>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 const BoxOrGrid = ({ o, cells, lit = [], done = [], onPick }) => {
+  if (o?.box === 'wifi' && o.wbox) {
+    const rest = cells.filter((c) => c.box === undefined);
+    return (
+      <div className="space-y-2">
+        <WifiGrid W={o.wbox} cells={cells} lit={lit} done={done} onPick={onPick} />
+        {rest.length > 0 && <><div className="text-xs font-bold text-gray-600">不在藥盒裡的：</div><CellGrid cells={rest} lit={lit} done={done} onPick={onPick} /></>}
+      </div>
+    );
+  }
   const spots = o?.box === 'custom' && o.boxPhoto ? (o.boxSpots || []) : [];
   if (!spots.length) return <CellGrid cells={cells} lit={lit} done={done} onPick={onPick} />;
   const rest = cells.filter((c) => c.no > spots.length);
@@ -3979,6 +4047,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const [pickup, setPickup] = useState(draft?.pickup || '');
   // 補藥過程中拍照匯入、修改、加照片：先放在這裡，按最後的「完成，通知家人」才寫進藥品設定
   const [pend, setPend] = useState(() => draft?.pend || { add: [], edit: {} });
+  const [wMsg, setWMsg] = useState('');
+  const wShow = (m) => { setWMsg(m); setTimeout(() => setWMsg(''), 3500); };
   const allMeds = useMemo(() => {
     const ids = new Set((data.meds || []).map((m) => m.id));
     return [...(data.meds || []).map((m) => pend.edit[m.id] || m), ...pend.add.filter((m) => !ids.has(m.id))];
@@ -4009,14 +4079,18 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const capBox = boxCapacity(o);
 
   const method = methodOf(per, inUse.map((m) => m.id));
-  const cells = useMemo(() => (noBox ? [] : buildRefillCells(inUse, per, o, data.settings)), [JSON.stringify(inUse.map((m) => [m.id, m.slots, m.dose, m.meal])), JSON.stringify(per), JSON.stringify(o)]); // eslint-disable-line
-  const steps = useMemo(() => buildPlaceSteps(cells, inUse, o.prepacked), [cells, o.prepacked]); // eslint-disable-line
   const start = o.startTomorrow ? shiftDay(today, 1) : today;
+  const cells = useMemo(() => (noBox ? [] : buildRefillCells(inUse, per, o, data.settings, start)), [JSON.stringify(inUse.map((m) => [m.id, m.slots, m.dose, m.meal])), JSON.stringify(per), JSON.stringify(o), start]); // eslint-disable-line
+  const steps = useMemo(() => buildPlaceSteps(cells, inUse, o.prepacked), [cells, o.prepacked]); // eslint-disable-line
+  // Wi-Fi 智慧藥盒：哪幾天藥盒沒有那一排、哪些藥的時段藥盒沒有格子 → 補藥前先提醒
+  const wifiBox = savedBox(data.settings);
+  const wifiMissDays = o.box === 'wifi' && o.wbox ? wifiUncoveredDays(o, start) : [];
+  const wifiAway = cells.find((c) => c.sig === 'away');
   const anySplit = cells.some((c) => c.kind === 'split');
   const until = anySplit ? shiftDay(start, o.days - 1) : '';
   const allOk = inUse.length > 0 && inUse.every((m) => ok[m.id]);
   const setOpt = (k, v) => setO((x) => ({ ...x, [k]: v }));
-  const cap = o.stack ? 28 : o.box === '7' || o.box === '28' ? 7 : 28;
+  const cap = o.box === 'wifi' ? 7 : o.stack ? 28 : o.box === '7' || o.box === '28' ? 7 : 28;
   const tooMany = Number.isFinite(capBox) && cells.length > capBox;
   // 格子不夠時，告訴家屬可以怎麼改
   const fixTips = [];
@@ -4030,7 +4104,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     if (anySplit) fixTips.push('把部分藥改成「整袋放」，不放進藥盒');
     fixTips.push('換一個格子比較多的藥盒，或改選「沒有藥盒」用夾鏈袋、小杯分');
   }
-  const methodReady = noBox || (!unchosen.length && !tooMany && !(o.box === 'custom' && !(Number(o.boxCells) > 0)));
+  const methodReady = noBox || (!unchosen.length && !tooMany && !(o.box === 'custom' && !(Number(o.boxCells) > 0)) && !(o.box === 'wifi' && !o.wbox));
   const TOTAL = noBox ? 3 : 6;
   // 跟上次比：這次新加的藥、用法改了的藥（長輩的提醒上也會特別標出來兩週）
   const origById = Object.fromEntries((data.meds || []).map((m) => [m.id, m]));
@@ -4127,7 +4201,25 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const finish = () => {
     const name = by.trim();
     if (name) lsSet('medcare-refill-by', name);
-    const plan = { at: new Date().toISOString(), by: name, method: noBox ? 'N' : method, override, box: o.box, boxCells: o.boxCells || '', boxPhoto: o.box === 'custom' ? o.boxPhoto || '' : '', boxSpots: o.box === 'custom' && o.boxPhoto ? o.boxSpots || [] : [], stack: !!o.stack, days: o.days, start, until, mixPhase: o.mixPhase, mixSlots: o.mixSlots, confuse: o.confuse, prepacked: o.prepacked, per, cells };
+    // Wi-Fi 智慧藥盒：告訴伺服器每一天哪幾格有放藥（只有格子號碼和日期，沒有藥名）→ 藥盒只亮放了藥的格子
+    // 補藥流程裡改過的藥盒排法：一起存進設定、同步到雲端（藥盒自己會更新），再記下哪幾格有放藥
+    const W = o.box === 'wifi' ? o.wbox : null;
+    if (W && serverMode) {
+      const dates = {};
+      for (let i = 0; i < o.days; i++) dates[shiftDay(start, i)] = [];
+      cells.filter((c) => c.box !== undefined).forEach((c) => { (dates[c.date] = dates[c.date] || []).push(c.box); });
+      const compact = { name: W.tag, power: W.power || 'battery', preset: W.preset, colDefs: W.cols, rows: W.rows, counts: String(W.counts).split(',').map((x) => parseInt(x, 10)), gap: W.gap, off: W.off || [], cols: W.cols.map((c) => ({ c: boxColCode(c), t: toMin(boxColTime(data.settings, c)) })) };
+      (async () => {
+        try {
+          const cur = await (await api('/api/box')).json();
+          const L = cur.layout;
+          const same = L && L.name === compact.name && L.power === compact.power && JSON.stringify([L.colDefs, L.rows, L.counts, L.gap, L.off]) === JSON.stringify([compact.colDefs, compact.rows, compact.counts, compact.gap, compact.off]);
+          if (!same) await api('/api/box', { method: 'PUT', body: JSON.stringify({ box: compact }) });
+          await api('/api/box/fill', { method: 'PUT', body: JSON.stringify({ dates }) });
+        } catch (e) {}
+      })();
+    }
+    const plan = { at: new Date().toISOString(), by: name, method: noBox ? 'N' : method, override, box: o.box, wbox: o.box === 'wifi' ? o.wbox : undefined, boxCells: o.boxCells || '', boxPhoto: o.box === 'custom' ? o.boxPhoto || '' : '', boxSpots: o.box === 'custom' && o.boxPhoto ? o.boxSpots || [] : [], stack: !!o.stack, days: o.days, start, until, mixPhase: o.mixPhase, mixSlots: o.mixSlots, confuse: o.confuse, prepacked: o.prepacked, per, cells };
     const changed = [];
     update((d) => ({
       ...d,
@@ -4139,7 +4231,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
         return Object.keys(patch).length ? { ...m, ...patch } : m;
       }),
       refillPlan: plan,
-      settings: anySplit || o.box !== 'none' ? { ...d.settings, pillbox: { ...(d.settings.pillbox || {}), enabled: true, days: o.days, lastRefill: start } } : d.settings,
+      settings: { ...(anySplit || o.box !== 'none' ? { ...d.settings, pillbox: { ...(d.settings.pillbox || {}), enabled: true, days: o.days, lastRefill: start } } : d.settings), ...(W ? { espBox: { ...(d.settings.espBox || {}), ...W } } : {}) },
       events: addEvent(d.events, { type: 'refill_done', by: name || '家人', until, message: noBox ? `${name || '家人'}補好藥了（沒有用藥盒，藥放在原本的藥袋）` : `${name || '家人'}補好藥了：${METHOD_TEXT[method]}，共 ${cells.length} 格${until ? `，可以吃到 ${mdText(until)}` : ''}` }),
     }));
     doneRef.current = true; refillDraftClear(); setPend({ add: [], edit: {} });
@@ -4165,6 +4257,20 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const check = (k, label) => <label className="flex items-start gap-2 text-sm text-gray-800"><input type="checkbox" className="mt-1" checked={!!o[k]} onChange={(e) => setOpt(k, e.target.checked)} /><span>{label}</span></label>;
 
   const s = steps[Math.min(placeIdx, Math.max(0, steps.length - 1))];
+  // Wi-Fi 智慧藥盒：一包一包放的時候，藥盒把要放的格子亮藍燈（放好的亮淡綠）；離開這一步就關掉
+  const [guideOnline, setGuideOnline] = useState(null);
+  const guideSent = useRef(false);
+  const wifiN = o.box === 'wifi' && o.wbox ? o.wbox.rows.length * o.wbox.cols.length : 0;
+  const guideKey = step === 'place' && s && wifiN ? JSON.stringify([s.cells, Object.keys(placed).sort()]) : '';
+  useEffect(() => {
+    if (!serverMode || !wifiN) return;
+    if (!guideKey) { if (guideSent.current) { guideSent.current = false; api('/api/box/guide', { method: 'PUT', body: JSON.stringify({ cells: [] }) }).catch(() => {}); } return; }
+    const lit = s.cells.filter((n) => n <= wifiN).map((n) => n - 1);
+    const done = steps.filter((x) => placed[x.key]).flatMap((x) => x.cells).filter((n) => n <= wifiN && !s.cells.includes(n)).map((n) => n - 1);
+    guideSent.current = true;
+    api('/api/box/guide', { method: 'PUT', body: JSON.stringify({ cells: lit, done }) }).then((r) => r.json()).then((j) => setGuideOnline(!!j.online)).catch(() => setGuideOnline(false));
+  }, [guideKey]); // eslint-disable-line
+  useEffect(() => () => { if (guideSent.current) api('/api/box/guide', { method: 'PUT', body: JSON.stringify({ cells: [] }) }).catch(() => {}); }, []);
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 overflow-y-auto">
       {editing && <MedEditor med={editing} onSave={saveMed} onClose={() => setEditing(null)} />}
@@ -4177,7 +4283,14 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <p className="text-sm text-gray-600">先選要用什麼裝藥，後面的步驟會跟著藥盒走。沒有藥盒就不用分格。</p>
             <div>
               
-              <div className="grid grid-cols-2 gap-2">{REFILL_BOX.map((b) => <React.Fragment key={b.k}>{choice(o.box === b.k, () => setO((x) => ({ ...x, box: b.k, boxCells: x.boxCells || 4, days: Math.min(x.days, b.k === '7' || b.k === '28' ? 7 : 28) })), b.label, b.sub)}</React.Fragment>)}</div>
+              <div className="grid grid-cols-2 gap-2">{REFILL_BOX.map((b) => <React.Fragment key={b.k}>{choice(o.box === b.k, () => setO((x) => ({ ...x, box: b.k, boxCells: x.boxCells || 4, days: Math.min(x.days, b.k === '7' || b.k === '28' || b.k === 'wifi' ? 7 : 28), ...(b.k === 'wifi' ? { wbox: wifiBox, stack: false, mixSlots: false, mixPhase: false } : {}) })), b.k === 'wifi' && wifiBox ? `${b.label}（${wifiBox.tag || ''}）` : b.label, b.k === 'wifi' && wifiBox ? `${wifiBox.rows.length} 天 × 每天 ${wifiBox.cols.length} 格（${wifiBox.cols.map(colLabel).join('／')}）` : b.k === 'wifi' ? '還沒設定：選了就在這一頁設定藥盒' : b.sub)}</React.Fragment>)}</div>
+              {o.box === 'wifi' && (
+                <div className="mt-3 rounded-2xl border-2 border-blue-200 p-3">
+                  <PillboxWifiCard data={data} update={update} serverMode={serverMode} showToast={wShow} card="" embedded onLayout={(w) => setO((x) => (JSON.stringify(x.wbox) === JSON.stringify(w) ? x : { ...x, wbox: w }))} />
+                  <p className="text-xs text-blue-900 mt-3">在這裡改的排法，按「下一步」就會用在這次補藥；補完藥會自動存起來、同步到藥盒（Wi-Fi 密碼除外）。補完後，藥盒只有「這次有放藥的格子」到時間會亮；放藥時，藥盒會把要放的那一格亮藍燈。</p>
+                  {wMsg && <div className="mt-2 rounded-xl bg-slate-900 text-white text-sm font-bold px-3 py-2">{wMsg}</div>}
+                </div>
+              )}
               {o.box === 'custom' && (
                 <div className="mt-3 rounded-2xl border-2 border-blue-200 bg-blue-50 p-3 space-y-3">
                   <div className="font-black text-blue-900">照一下藥盒，數數看有幾格</div>
@@ -4219,7 +4332,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 </div>
               )}
             </div>
-            {nav(null, () => setStep('verify'), o.box === 'custom' && !(Number(o.boxCells) > 0) ? '請填藥盒有幾格' : '下一步：核對藥品', o.box === 'custom' && !(Number(o.boxCells) > 0))}
+            {nav(null, () => setStep('verify'), o.box === 'custom' && !(Number(o.boxCells) > 0) ? '請填藥盒有幾格' : o.box === 'wifi' && !o.wbox ? '請把藥盒的欄位填好' : '下一步：核對藥品', (o.box === 'custom' && !(Number(o.boxCells) > 0)) || (o.box === 'wifi' && !o.wbox))}
           </div>
         )}
 
@@ -4279,7 +4392,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               <div className="font-black text-gray-800">家屬的決定</div>
               {check('prepacked', '診所已經把早、中、晚分成藥包（藥混在一起）')}
               {check('confuse', '長輩容易搞混，希望打開一格就是一次的量')}
-              {o.box !== 'rack' && (
+              {o.box === 'wifi' && <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">每一格放什麼由藥盒決定：一排一天，每排 {o.wbox?.cols.length} 格（{o.wbox?.cols.map(colLongLabel).join('、')}）。</div>}
+              {o.box !== 'rack' && o.box !== 'wifi' && (
                 <div className="rounded-2xl border-2 border-gray-200 p-3 space-y-2">
                   <div className="text-sm font-black text-gray-800">每一格放什麼</div>
                   <div className="text-base font-bold text-gray-900">{o.mixSlots && o.box !== '28' ? '一天的藥放同一格' : '每個時段一格：早上、中午、晚上、睡前各一格'}</div>
@@ -4296,7 +4410,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                   {(o.mixPhase || o.mixSlots) && inUse.some((m) => per[m.id] === 'bag') && <div className="text-xs font-bold text-amber-800 bg-amber-50 rounded-lg px-2 py-1">選「整袋放」的藥不會放進格子；要全部放進去，請在下面把那些藥改成「拆開分」。</div>}
                 </div>
               )}
-              {o.box !== 'rack' && (
+              {o.box !== 'rack' && o.box !== 'wifi' && (
                 <div className="rounded-2xl border-2 border-gray-200 p-3 space-y-2" role="radiogroup" aria-label="每一格放幾天的量">
                   <div className="text-sm font-black text-gray-800">每一格放幾天的量</div>
                   {[[false, '一格放一天的量', '每天用不同的格子（7 天就要 7 倍的格子）'], [true, '一格放好幾天的量', '例如早上那一格一次放 7 天或 28 天的早上藥，每次從同一格拿一次的量']].map(([v, t, d]) => (
@@ -4317,7 +4431,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 <input type="range" min="1" max={cap} value={Math.min(o.days, cap)} onChange={(e) => setO((x) => ({ ...x, days: Number(e.target.value), daysTouched: true }))} className="flex-1" aria-label="準備幾天" />
                 <span className="text-xl font-black w-16 text-right">{Math.min(o.days, cap)} 天</span>
               </div>
-              <span className="text-xs text-gray-500">{o.box === '7' || o.box === '28' ? '藥盒最多裝 7 天' : '最多 28 天'}；只影響拆開分的格子，整袋放的藥不用分天。</span>
+              <span className="text-xs text-gray-500">{o.box === '7' || o.box === '28' || o.box === 'wifi' ? '藥盒最多裝 7 天' : '最多 28 天'}；只影響拆開分的格子，整袋放的藥不用分天。</span>
+              {wifiMissDays.length > 0 && <div className="mt-1 text-xs font-bold text-amber-800 bg-amber-50 rounded-lg px-2 py-1">藥盒沒有 {[...new Set(wifiMissDays.map((d) => BOX_DAYS[weekdayOf(d)]))].join('、')} 這一排：{wifiMissDays.map(mdText).join('、')} 的藥不會放進藥盒。可以少準備幾天，或到「設定 → Wi-Fi 智慧藥盒」多勾幾天。</div>}
             </label>
             <div className="flex gap-2 text-sm">{[[false, '今天開始吃'], [true, '明天開始吃']].map(([v, l]) => <button key={l} onClick={() => setOpt('startTomorrow', v)} className={`flex-1 py-2 rounded-xl font-bold ${o.startTomorrow === v ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-700'}`}>第 1 格：{l}</button>)}</div>
 
@@ -4370,6 +4485,13 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <div className="text-sm text-gray-700">{METHOD_TEXT[method]}{until ? `・第 1 格是 ${mdText(start)}，可以吃到 ${mdText(until)}` : ''}</div>
             <div className="rounded-2xl bg-amber-50 border-2 border-amber-200 p-3 text-sm text-amber-900 font-bold">請在每個格子、盒子、籃子、夾鏈袋或小杯上寫上號碼 1、2、3…（下一頁也可以列印號碼貼紙）。</div>
             <BoxOrGrid o={o} cells={cells} />
+            {(wifiMissDays.length > 0 || wifiAway) && (
+              <div className="rounded-2xl bg-red-50 border-2 border-red-300 p-3 text-sm text-red-900 space-y-1">
+                <div className="font-black">⚠ 這些藥不會放進 Wi-Fi 藥盒，到時間藥盒不會亮（手機照常提醒）</div>
+                {wifiMissDays.length > 0 && <div>藥盒沒有那一排的日子：{wifiMissDays.map((d) => `${mdText(d)}（${BOX_DAYS[weekdayOf(d)]}）`).join('、')}</div>}
+                {wifiAway && <div>藥盒沒有那個時段的格子：{wifiAway.meds.map((x) => byId[x.id]?.name).filter(Boolean).join('、')}（另外整袋放，第 {wifiAway.no} 格）</div>}
+              </div>
+            )}
             <div className="space-y-2">
               {cells.map((c) => (
                 <div key={c.no} className={`rounded-2xl border-2 p-3 space-y-2 ${c.kind === 'split' ? 'border-gray-200 bg-gray-50' : 'border-amber-200 bg-amber-50'}`}>
@@ -4419,6 +4541,11 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               <div className="text-3xl font-black mt-2">放第 {s.cells.length > 6 ? `${s.cells.slice(0, 3).join('、')}…${s.cells[s.cells.length - 1]}` : s.cells.join('、')} 格</div>
               <div className="text-lg font-bold">{s.each}{s.total ? `，${s.total}` : ''}</div>
             </div>
+            {wifiN > 0 && serverMode && (
+              <div className={`rounded-xl px-3 py-2 text-sm font-bold ${guideOnline === false ? 'bg-amber-50 text-amber-800' : 'bg-blue-50 text-blue-800'}`}>
+                {guideOnline === false ? (o.wbox?.power === 'usb' ? '藥盒現在沒有連線，看不到藍燈；照下面的格子圖放就好' : '藥盒在省電睡覺：按一下藥盒的按鈕叫醒它，要放的格子就會亮藍燈（沒亮就照下面的格子圖放）') : '藥盒上要放的格子正在亮藍燈（約 10 秒內會亮），放好的格子亮淡綠'}
+              </div>
+            )}
             <BoxOrGrid o={o} cells={cells} lit={s.cells} done={steps.filter((x) => placed[x.key]).flatMap((x) => x.cells).filter((n) => !s.cells.includes(n))} />
             <div className="grid grid-cols-3 gap-2">
               <button onClick={() => setPlaceIdx((i) => Math.max(0, i - 1))} disabled={placeIdx === 0} className={`font-black py-3 rounded-2xl ${placeIdx === 0 ? 'bg-gray-100 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>上一包</button>
@@ -5135,6 +5262,369 @@ const WelcomeChooser = ({ onPick }) => {
   );
 };
 
+// ---------- Wi-Fi 智慧藥盒（ESP32）：補藥規劃＋燈號設定，同步到雲端／用 USB 寫進藥盒 ----------
+// 藥盒一排是一天，一排有幾格、每一格代表哪一次服藥（例如「早飯前」「睡前」）都可以自己排。
+// 每一格對到 App 的哪一次服藥（伺服器 server.js 的 boxColForDose 是同一套規則）：
+//   欄位寫「早上（不分）」→ 早上所有的藥；寫「早飯前」→ 早上飯前的藥；
+//   同一時段沒有剛好的那一欄 → 放到時間在它之後最近的那一欄（隨餐、不限的藥算在飯後那一欄）
+const BOX_DAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+const BOX_PH_ORDER = { pre: 0, with: 1, post: 2 };
+const BOX_COL_OPTS = [
+  ...['morning', 'noon', 'evening'].flatMap((k) => [{ slot: k, ph: '' }, { slot: k, ph: 'pre' }, { slot: k, ph: 'with' }, { slot: k, ph: 'post' }]),
+  { slot: 'bedtime', ph: '' },
+];
+const BOX_SHORT = { morning: '早', noon: '午', evening: '晚', bedtime: '睡前' };
+const BOX_CODES = { morning: 'Morn', noon: 'Noon', evening: 'Eve', bedtime: 'Bed' };
+const colKey = (c) => `${c.slot}${c.ph ? '.' + c.ph : ''}`;
+const colLabel = (c) => (c.slot === 'bedtime' ? '睡前' : `${BOX_SHORT[c.slot]}${c.ph ? phaseOf(c.ph).short : ''}`);   // 格子上的短字：早前、午後、睡前
+const colLongLabel = (c) => (c.slot === 'bedtime' ? '睡前' : `${slotOf(c.slot).label}${c.ph ? phaseOf(c.ph).label : '（不分飯前飯後）'}`);
+const boxColCode = (c) => BOX_CODES[c.slot] + (c.ph ? ` ${c.ph}` : '');
+const boxColTime = (settings, c) => doseTime(settings, c.slot, c.ph || null);
+const BOX_PRESETS = {
+  '4': { name: '標準 4 格', sub: '早／午／晚／睡前', counts: '1,1,2,1', cols: [{ slot: 'morning', ph: '' }, { slot: 'noon', ph: '' }, { slot: 'evening', ph: '' }, { slot: 'bedtime', ph: '' }] },
+  '6': { name: '三餐飯前／飯後 6 格', sub: '早前／早後／午前／午後／晚前／晚後', counts: '2,2,2,2,2,2', cols: ['morning', 'noon', 'evening'].flatMap((k) => [{ slot: k, ph: 'pre' }, { slot: k, ph: 'post' }]) },
+};
+// 這一次服藥放在哪一欄（-1＝藥盒沒有這個時段）
+const boxColForDose = (cols, dose) => {
+  const cand = cols.map((c, i) => ({ c, i })).filter((x) => x.c.slot === dose.slot);
+  if (!cand.length) return -1;
+  const whole = cand.find((x) => !x.c.ph);
+  if (whole) return whole.i;
+  const p = BOX_PH_ORDER[dose.phase || 'with'];
+  const after = cand.filter((x) => BOX_PH_ORDER[x.c.ph] >= p).sort((a, b) => BOX_PH_ORDER[a.c.ph] - BOX_PH_ORDER[b.c.ph])[0];
+  return (after || cand.sort((a, b) => BOX_PH_ORDER[b.c.ph] - BOX_PH_ORDER[a.c.ph])[0]).i;
+};
+// 照藥單建議欄位：今天的藥有哪幾次服藥，就排哪幾欄（照時間排）
+const suggestBoxCols = (data) => allDoses(data).filter((x) => (x.meds || []).length).map((x) => ({ slot: x.slot, ph: x.count > 1 && x.phase ? x.phase : '' }));
+// 支援任意排數 × 任意每排格數的 S 型（蛇形）燈號：奇數排反過來走，排與排之間跳過 gap 顆（轉彎）
+function boxLedMap({ rows, cols, countsStr, gap, off }) {
+  const counts = String(countsStr).split(',').map((s) => parseInt(s.trim(), 10));
+  if (counts.length !== cols.length || counts.some((n) => !Number.isInteger(n) || n < 1 || n > 8)) {
+    return { valid: false, error: `每排 ${cols.length} 格：請輸入 ${cols.length} 個 1～8 的數字，用逗號分開（例如 ${Array(cols.length).fill(1).join(',')}）`, cells: [], total: 0, counts };
+  }
+  let cur = 0;
+  const cells = [];
+  rows.forEach((w, r) => {
+    const order = cols.map((_, i) => (r % 2 === 1 ? cols.length - 1 - i : i));
+    order.forEach((c) => {
+      const id = r * cols.length + c;
+      cells.push({ id, row: r, wday: w, col: c, first: cur, count: counts[c], leds: Array.from({ length: counts[c] }, (_, i) => cur + i), on: !off.includes(id) });
+      cur += counts[c];
+    });
+    if (r < rows.length - 1) cur += gap;
+  });
+  cells.sort((a, b) => a.id - b.id);
+  return { valid: true, error: '', cells, total: cur, counts };
+}
+// 存在設定裡的藥盒（App 其他地方要用：補藥流程）
+const savedBox = (settings) => {
+  const b = settings?.espBox;
+  if (!b || !Array.isArray(b.rows) || !b.rows.length) return null;
+  const cols = Array.isArray(b.cols) && b.cols.length ? b.cols : BOX_PRESETS[b.preset]?.cols;
+  if (!cols?.length) return null;
+  return { ...b, cols };
+};
+const BOX_STATE = {
+  A: ['該吃了', 'bg-amber-400 text-white'], T: ['吃了', 'bg-green-500 text-white'], M: ['漏服', 'bg-red-500 text-white'],
+  W: ['還沒到', 'bg-blue-100 text-blue-700'], E: ['不亮', 'bg-gray-100 text-gray-400'],
+};
+const agoText = (ms) => { if (!ms) return '還沒連線過'; const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? '剛剛' : s < 3600 ? `${Math.round(s / 60)} 分鐘前` : s < 86400 ? `${Math.round(s / 3600)} 小時前` : `${Math.round(s / 86400)} 天前`; };
+
+// embedded：放在補藥流程裡（同一頁完成補藥規劃和藥盒設置）；onLayout：排法一改就告訴補藥流程
+const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded = false, onLayout }) => {
+  const saved = data.settings.espBox || {};
+  const [cols, setCols] = useState(() => (Array.isArray(saved.cols) && saved.cols.length ? saved.cols : (BOX_PRESETS[saved.preset] || BOX_PRESETS['4']).cols));
+  const [rows, setRows] = useState(Array.isArray(saved.rows) && saved.rows.length ? saved.rows : [0, 1]);   // 試作預設 2 天（週日、週一），可勾到 7 天
+  const [countsStr, setCountsStr] = useState(saved.counts || BOX_PRESETS['4'].counts);
+  const [gap, setGap] = useState(saved.gap ?? 2);
+  const [off, setOff] = useState(Array.isArray(saved.off) ? saved.off : []);
+  const [ssid, setSsid] = useState(saved.ssid || '');
+  // 藥盒的英文短名：顯示在藥盒螢幕上，一眼看出是誰的（1602 螢幕不能顯示中文）
+  const [tag, setTag] = useState(saved.tag || (IS_SELF ? 'ME' : ''));
+  // 供電方式：電池＝平常睡覺省電（到吃藥時間、每小時、按按鈕才醒來）；USB 插電＝一直亮著
+  const [power, setPower] = useState(saved.power === 'usb' ? 'usb' : 'battery');
+  const who = IS_SELF ? '我' : (data.settings.elderName || '長輩');
+  const tagOk = /^[A-Z0-9]{1,6}$/.test(tag);
+  const [pwd, setPwd] = useState('');   // Wi-Fi 密碼只留在這個畫面，不存進 App、不上傳
+  const [showPwd, setShowPwd] = useState(false);
+  const [cloud, setCloud] = useState(null);   // 伺服器上的藥盒：token、最後連線、今天狀態
+  const [busy, setBusy] = useState('');
+  const [usbMsg, setUsbMsg] = useState('');
+  const preset = Object.keys(BOX_PRESETS).find((k) => JSON.stringify(BOX_PRESETS[k].cols) === JSON.stringify(cols)) || 'custom';
+  const dupCol = cols.find((c, i) => cols.findIndex((x) => colKey(x) === colKey(c)) !== i);
+  const sugg = useMemo(() => suggestBoxCols(data), [data.meds, data.settings]); // eslint-disable-line
+  const colsWithMeds = new Set(allDoses(data).filter((x) => (x.meds || []).length).map((x) => boxColForDose(cols, x)));
+  const gapN = Math.max(0, Math.min(20, parseInt(gap, 10) || 0));
+  const map = useMemo(() => boxLedMap({ rows, cols, countsStr, gap: gapN, off }), [rows, cols, countsStr, gapN, off]);
+  // 補藥流程裡：排法合格就馬上給補藥流程用（補藥完成時會一起存起來、同步到雲端）
+  useEffect(() => {
+    if (!onLayout) return;
+    const okNow = map.valid && rows.length > 0 && /^[A-Z0-9]{1,6}$/.test(tag) && !cols.some((c, i) => cols.findIndex((x) => colKey(x) === colKey(c)) !== i);
+    onLayout(okNow ? { preset: Object.keys(BOX_PRESETS).find((k) => JSON.stringify(BOX_PRESETS[k].cols) === JSON.stringify(cols)) || 'custom', cols, rows, counts: countsStr, gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } : null);
+  }, [JSON.stringify([cols, rows, countsStr, gapN, off, tag, ssid, power, map.valid])]); // eslint-disable-line
+  const today = dateKey();
+  const wdNow = new Date().getDay();
+
+  const loadCloud = () => { if (serverMode) api('/api/box').then((r) => r.json()).then(setCloud).catch(() => {}); };
+  useEffect(() => { loadCloud(); const t = setInterval(loadCloud, 20000); return () => clearInterval(t); }, [serverMode]); // eslint-disable-line
+
+  const useCols = (next) => {
+    setCols(next);
+    setOff([]);
+    // 每格燈數跟著欄數：多的補 1、少的刪掉
+    setCountsStr((cs) => { const a = String(cs).split(',').map((x) => x.trim()).filter(Boolean); return next.map((_, i) => a[i] || '1').join(','); });
+  };
+  const pickPreset = (k) => { setCols(BOX_PRESETS[k].cols); setCountsStr(BOX_PRESETS[k].counts); setOff([]); };
+  const setCol = (i, key) => { const c = BOX_COL_OPTS.find((x) => colKey(x) === key); if (c) setCols((cs) => cs.map((x, j) => (j === i ? c : x))); };
+  const toggleDay = (w) => { setOff([]); setRows((prev) => (prev.includes(w) ? prev.filter((x) => x !== w) : [...prev, w].sort((a, b) => a - b))); };
+  const toggleCell = (id) => setOff((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  // 給藥盒的精簡配置（伺服器也存這一份）
+  const boxCompact = () => ({
+    name: tag, power, preset, colDefs: cols, rows, counts: map.counts, gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id),
+    cells: map.cells.map((c) => [c.wday, c.col, c.on ? 1 : 0, c.first, c.count]), total: map.total,
+    cols: cols.map((c) => ({ c: boxColCode(c), t: toMin(boxColTime(data.settings, c)) })),
+  });
+  const ready = map.valid && rows.length > 0 && tagOk && !dupCol;
+  const remember = () => update((d) => ({ ...d, settings: { ...d.settings, espBox: { preset, cols, rows, counts: countsStr, gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } } }));
+
+  const saveCloud = async (newToken = false) => {
+    if (!ready) return null;
+    remember();
+    if (!serverMode) { showToast('已儲存（目前是單機模式，藥盒只能用 USB 寫入）'); return null; }
+    setBusy('cloud');
+    try {
+      const r = await api('/api/box', { method: 'PUT', body: JSON.stringify({ box: boxCompact(), newToken }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || '儲存失敗');
+      setCloud((c) => ({ ...(c || {}), ...j }));
+      showToast(newToken ? '已換新的藥盒代碼，請重新用 USB 寫入藥盒' : power === 'usb' ? '已同步到雲端，藥盒 15 秒內會更新' : '已同步到雲端：省電中的藥盒最晚 1 小時內更新，按一下藥盒按鈕會馬上更新');
+      return j;
+    } catch (e) { showToast(`同步失敗：${e.message}`); return null; } finally { setBusy(''); }
+  };
+
+  // 完整的設定檔（JSON 匯出）：含 Wi-Fi 密碼與藥盒代碼
+  const buildPayload = (token) => ({
+    device_id: `box_${tag}`,
+    owner: who,
+    version: new Date().toISOString(),
+    wifi: { ssid: ssid.trim(), password: pwd },
+    server: serverMode ? { url: window.location.origin, token: token || '' } : { url: '', token: '' },
+    layout: { preset, preset_name: BOX_PRESETS[preset]?.name || '自訂', columns: cols.map(colLongLabel), rows: rows.length, cols: cols.length, days: rows.map((w) => BOX_DAYS[w]), per_row_counts: map.counts, gap_leds: gapN, total_leds: map.total },
+    box: boxCompact(),
+    slots: map.cells.map((c) => {
+      const col = cols[c.col];
+      const t = boxColTime(data.settings, col);
+      return { cell_id: c.id, day: BOX_DAYS[c.wday], wday: c.wday, slot_label: colLongLabel(col), code: boxColCode(col), hour: Number(t.slice(0, 2)), min: Number(t.slice(3, 5)), active: c.on, leds: c.leds };
+    }),
+  });
+  const needWifi = () => { if (!ssid.trim() || !pwd) { showToast('請先填 Wi-Fi 名稱和密碼'); return true; } if (!tagOk) { showToast('請填藥盒的英文短名（例如 DAD、ME）'); return true; } if (!ready) { showToast(map.error || '請先選天數'); return true; } return false; };
+  const withToken = async () => { if (!serverMode) { remember(); return ''; } const j = (await saveCloud()) || cloud; return j?.token || ''; };
+  const deviceLine = (p) => `PBX${JSON.stringify({ wifi: p.wifi, server: p.server, box: p.box })}`;
+
+  const download = async () => {
+    if (needWifi()) return;
+    const p = buildPayload(await withToken());
+    const blob = new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'pillbox_config.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  const copyLine = async () => {
+    if (needWifi()) return;
+    const line = deviceLine(buildPayload(await withToken()));
+    try { await navigator.clipboard.writeText(line); showToast('已複製：貼到 Arduino 序列埠監控視窗，按 Enter 送出'); } catch (e) { window.prompt('複製下面這一行', line); }
+  };
+  // 用 USB 直接寫進藥盒（電腦版 Chrome／Edge 的 Web Serial）
+  const sendUsb = async () => {
+    if (needWifi()) return;
+    if (!navigator.serial) { showToast('這台裝置不能用 USB 傳送，請用電腦的 Chrome 或 Edge，或改用「複製藥盒設定」'); return; }
+    if (!window.confirm(`要寫入「${who}」的藥盒嗎？\n\n請確認現在插在電腦上的是 ${who} 的藥盒（短名 ${tag}）。寫錯的話，那個藥盒會跟著${who}的藥單提醒。`)) return;
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch (e) { return; }
+    setBusy('usb'); setUsbMsg('連接藥盒中…（藥盒會重新開機，最多等 25 秒）');
+    const line = deviceLine(buildPayload(await withToken()));
+    let reader; let writer; let text = '';
+    try {
+      await port.open({ baudRate: 115200 });
+      writer = port.writable.getWriter();
+      reader = port.readable.getReader();
+      const dec = new TextDecoder();
+      const enc = new TextEncoder();
+      let done = false;
+      (async () => { try { while (!done) { const { value, done: end } = await reader.read(); if (end) break; text += dec.decode(value); } } catch (e) {} })();
+      const waitFor = async (re, ms, poke) => { const t0 = Date.now(); let last = 0; while (Date.now() - t0 < ms) { if (re.test(text)) return true; if (poke && Date.now() - last > 700) { last = Date.now(); await writer.write(enc.encode(poke)); } await new Promise((r) => setTimeout(r, 100)); } return re.test(text); };
+      if (!(await waitFor(/PBX-HELLO[^\n]*cfg=/, 25000, 'PBX?\n'))) throw new Error('藥盒沒有回應：確認已燒錄新版程式、USB 線可以傳資料（不是只能充電的線）、Arduino 的序列埠監控視窗已關掉');
+      // 這個藥盒原本是誰的：短名不一樣 → 再問一次，避免把別人的藥盒改掉
+      const was = ((text.match(/PBX-HELLO[^\n]*name=([A-Z0-9]*)/) || [])[1] || '');
+      if (was && was !== tag && !window.confirm(`⚠ 這個藥盒現在是「${was}」的，不是「${tag}」。\n\n確定要改成${who}的藥盒嗎？（原本的設定會被蓋掉）`)) throw new Error(`已取消：插著的是 ${was} 的藥盒，請換成${who}的藥盒再寫入`);
+      text = '';
+      setUsbMsg('傳送設定中…');
+      for (let i = 0; i < line.length; i += 256) { await writer.write(enc.encode(line.slice(i, i + 256))); await new Promise((r) => setTimeout(r, 20)); }
+      await writer.write(enc.encode('\n'));
+      if (!(await waitFor(/PBX-(OK|ERR)/, 8000))) throw new Error('藥盒沒有回覆，請再試一次');
+      if (/PBX-ERR/.test(text)) throw new Error(`藥盒說設定有問題：${(text.split('PBX-ERR')[1] || '').split('\n')[0].trim()}`);
+      done = true;
+      setUsbMsg(`✅ 已寫入${who}的藥盒（螢幕會顯示 ${tag}），藥盒會重新開機並連上 Wi-Fi。記得在藥盒外面貼上「${who}」的標籤`);
+      showToast(`已寫入${who}的藥盒`);
+    } catch (e) {
+      setUsbMsg(`⚠ ${e.message}`);
+    } finally {
+      try { await reader?.cancel(); } catch (e) {}
+      try { reader?.releaseLock(); } catch (e) {}
+      try { writer?.releaseLock(); } catch (e) {}
+      try { await port.close(); } catch (e) {}
+      setBusy('');
+    }
+  };
+
+  const st = cloud?.now?.st || '';
+  const cloudCells = cloud?.layout?.cells?.length === map.cells.length;
+  const seen = cloud?.lastSeen || 0;
+  const sleepy = cloud?.layout?.power !== 'usb';
+  const online = seen && Date.now() - seen < (sleepy ? 75 * 60000 : 60000);   // 省電的藥盒每小時才連一次
+  const inp = 'mt-1 w-full border-2 border-gray-200 rounded-xl px-3 py-2 text-sm';
+  return (
+    <div className={`${card} space-y-4`}>
+      <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BoltIcon className="w-5 h-5" />{who}的 Wi-Fi 智慧藥盒（ESP32）</h2>
+      <div className="text-xs text-gray-500 -mt-2">這裡設定的藥盒只跟著「{who}」的藥單提醒、按鈕只記到「{who}」。要設定別人的藥盒，先用最上面的「切換」換到那個人。</div>
+      {serverMode && (
+        <div className={`rounded-xl p-3 text-sm font-bold ${online ? 'bg-green-50 text-green-800' : 'bg-gray-50 text-gray-600'}`}>
+          {cloud?.token ? `${who}的藥盒${cloud?.layout?.name ? `（${cloud.layout.name}）` : ''}${online ? (sleepy ? '正常（省電中）' : '已連線') : '未連線'}・上次連線：${agoText(seen)}` : '還沒設定藥盒：照下面步驟設定後，按「同步到雲端」'}
+          {cloud?.updatedAt && <div className="text-xs font-normal mt-0.5">雲端配置更新於 {fmtDateTime(cloud.updatedAt)}</div>}
+        </div>
+      )}
+
+      <section className="space-y-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+        <div className="font-bold text-slate-700">步驟 1：補藥規劃（決定藥盒形式）</div>
+        <div className="grid grid-cols-3 gap-2">
+          {Object.entries(BOX_PRESETS).map(([k, p]) => (
+            <button key={k} type="button" onClick={() => pickPreset(k)} className={`rounded-xl p-2 text-left border-2 ${preset === k ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+              <div className="font-black text-gray-900 text-sm">{p.name}</div>
+              <div className="text-xs text-gray-600 mt-0.5">{p.sub}</div>
+            </button>
+          ))}
+          <button type="button" disabled={!sugg.length} onClick={() => useCols(sugg.slice(0, 7))} className={`rounded-xl p-2 text-left border-2 disabled:opacity-50 ${sugg.length && JSON.stringify(sugg.slice(0, 7)) === JSON.stringify(cols) ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+            <div className="font-black text-gray-900 text-sm">照藥單建議</div>
+            <div className="text-xs text-gray-600 mt-0.5">{sugg.length ? `${sugg.length} 格：${sugg.map(colLabel).join('／')}` : '還沒有藥'}</div>
+          </button>
+        </div>
+        <div className="space-y-1.5">
+          <div className="text-xs text-gray-600">一排 {cols.length} 格，每一格是哪一次吃藥（從藥盒左邊數過來）：</div>
+          {cols.map((c, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <span className="w-12 shrink-0 text-xs font-bold text-gray-600">第 {i + 1} 格</span>
+              <select value={colKey(c)} onChange={(e) => setCol(i, e.target.value)} className="flex-1 border-2 border-gray-200 rounded-xl px-2 py-1.5 text-sm bg-white" aria-label={`第 ${i + 1} 格`}>
+                {BOX_COL_OPTS.map((o) => <option key={colKey(o)} value={colKey(o)}>{colLongLabel(o)}</option>)}
+              </select>
+              <span className="w-12 shrink-0 text-xs font-mono text-gray-500 text-right">{boxColTime(data.settings, c)}</span>
+            </div>
+          ))}
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" disabled={cols.length >= 7} onClick={() => useCols([...cols, BOX_COL_OPTS.find((o) => !cols.some((c) => colKey(c) === colKey(o))) || BOX_COL_OPTS[0]])} className="rounded-xl bg-white border-2 border-gray-200 py-1.5 text-sm font-bold text-gray-700 disabled:opacity-50">＋ 加一格</button>
+            <button type="button" disabled={cols.length <= 1} onClick={() => useCols(cols.slice(0, -1))} className="rounded-xl bg-white border-2 border-gray-200 py-1.5 text-sm font-bold text-gray-700 disabled:opacity-50">－ 減一格（最後一格）</button>
+          </div>
+          {dupCol && <div className="text-sm font-bold text-red-600">「{colLongLabel(dupCol)}」重複了，每一格要選不同的時間</div>}
+          {(() => {
+            // 藥單上有、藥盒卻沒有格子的服藥時間 → 提醒
+            const miss = allDoses(data).filter((x) => (x.meds || []).length && boxColForDose(cols, x) < 0);
+            return miss.length > 0 && <div className="text-xs font-bold text-amber-800 bg-amber-50 rounded-lg px-2 py-1">藥單上「{miss.map((x) => doseLabel(x)).join('、')}」的藥，這個藥盒沒有格子放：到時間只有手機提醒，藥盒不會亮。</div>;
+          })()}
+          <div className="text-xs text-gray-500">時間跟著 App 的時段設定（設定 → 提醒時段）。「起床」「下午」不是 App 的時段，要先在 App 加時段才能排進藥盒。</div>
+        </div>
+        <div>
+          <div className="text-xs text-gray-600 mb-1.5">要放幾天（一天一排）：</div>
+          <div className="flex flex-wrap gap-1.5">
+            {BOX_DAYS.map((d, w) => (
+              <button key={d} type="button" onClick={() => toggleDay(w)} className={`px-3 py-1 rounded-full text-xs font-bold border ${rows.includes(w) ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-300'}`}>{d}</button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <div className="font-bold text-slate-700">步驟 2：藥盒設置（5 個必填）</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="block"><span className="text-sm font-bold text-gray-700">1. Wi-Fi 名稱（2.4 GHz）*</span>
+            <input value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="例如：Home_2.4G" className={inp} />
+          </label>
+          <label className="block"><span className="text-sm font-bold text-gray-700">2. Wi-Fi 密碼 *</span>
+            <div className="flex gap-2">
+              <input type={showPwd ? 'text' : 'password'} value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder="只寫進藥盒，不會上傳" className={inp} autoComplete="off" />
+              <button type="button" onClick={() => setShowPwd((v) => !v)} className="mt-1 shrink-0 rounded-xl border-2 border-gray-200 px-3 text-xs font-bold text-gray-600">{showPwd ? '隱藏' : '顯示'}</button>
+            </div>
+          </label>
+          <label className="block"><span className="text-sm font-bold text-gray-700">3. 每格燈數（從第一格起，填 {cols.length} 個數字）*</span>
+            <input value={countsStr} onChange={(e) => setCountsStr(e.target.value)} placeholder={cols.map(() => 1).join(',')} className={`${inp} font-mono`} />
+          </label>
+          <label className="block"><span className="text-sm font-bold text-gray-700">4. 每排中間轉彎的空格燈數 *</span>
+            <input type="number" min="0" max="20" value={gap} onChange={(e) => setGap(e.target.value)} className={`${inp} font-mono`} />
+          </label>
+          <label className="block"><span className="text-sm font-bold text-gray-700">5. 藥盒短名（英文或數字，最多 6 個字）*</span>
+            <input value={tag} onChange={(e) => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))} placeholder="例如 DAD、MOM、ME" className={`${inp} font-mono`} />
+            <span className="text-xs text-gray-500">會顯示在藥盒螢幕左上角，看一眼就知道是誰的藥盒</span>
+          </label>
+          <div className="sm:col-span-2">
+            <span className="text-sm font-bold text-gray-700">供電方式</span>
+            <div className="grid grid-cols-2 gap-2 mt-1">
+              {[['battery', '3 號電池（省電）', '平常睡覺，到吃藥時間、每小時、按按鈕才醒來，最省電'], ['usb', 'USB 插電', '一直醒著、燈一直亮（展示、課堂示範用）']].map(([k, l, d]) => (
+                <button key={k} type="button" onClick={() => setPower(k)} className={`rounded-xl p-2 text-left border-2 ${power === k ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                  <div className="font-black text-gray-900 text-sm">{l}</div>
+                  <div className="text-xs text-gray-600 mt-0.5">{d}</div>
+                </button>
+              ))}
+            </div>
+            {power === 'battery' && <div className="text-xs text-gray-500 mt-1">省電時：改了設定最晚 1 小時內更新（按一下藥盒按鈕會馬上更新）；補藥要亮藍燈時，先按一下藥盒按鈕叫醒它。</div>}
+          </div>
+        </div>
+      </section>
+
+      {!tagOk && <p className="text-sm text-red-600 font-bold">請填藥盒短名（英文或數字），例如 DAD、MOM、ME</p>}
+      {!map.valid ? <p className="text-sm text-red-600 font-bold">{map.error}</p> : !rows.length ? <p className="text-sm text-red-600 font-bold">請至少選一天</p> : (
+        <section className="rounded-xl bg-slate-50 p-3 border border-slate-200 space-y-2">
+          <div className="flex justify-between items-center gap-2 text-sm font-bold text-slate-700">
+            <span>步驟 3：燈號預覽（點格子可關掉那一格）</span>
+            <span className="text-blue-700 font-mono shrink-0">共 {map.total} 顆</span>
+          </div>
+          <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}>
+            {map.cells.map((c) => {
+              const col = cols[c.col];
+              const has = colsWithMeds.has(c.col);
+              const s = c.wday === wdNow && cloudCells ? st[c.id] : '';
+              return (
+                <button key={c.id} type="button" onClick={() => toggleCell(c.id)} className={`p-1.5 rounded-lg border text-center text-xs ${c.on ? 'bg-white border-blue-300 text-gray-900' : 'bg-gray-100 border-gray-300 text-gray-400 line-through'}`}>
+                  <div className="font-bold">{BOX_DAYS[c.wday].slice(1)}{colLabel(col)}</div>
+                  <div className="font-mono text-gray-500">燈 {c.count > 1 ? `${c.leds[0]}–${c.leds[c.leds.length - 1]}` : c.leds[0]}</div>
+                  {c.on && !has && <div className="text-gray-400">沒藥</div>}
+                  {s && BOX_STATE[s] && <div className={`mt-0.5 rounded px-1 font-bold ${BOX_STATE[s][1]}`}>{BOX_STATE[s][0]}</div>}
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-xs text-gray-500">走法：第 1 排從左到右，第 2 排從右到左（S 型），每排之間跳過 {gapN} 顆轉彎的燈。{rows.includes(wdNow) && cloudCells ? '今天那一排顯示藥盒現在的狀態。' : ''}</div>
+        </section>
+      )}
+
+      <div className="space-y-2">
+        {serverMode && <button type="button" disabled={!ready || !!busy} onClick={() => saveCloud()} className="w-full rounded-xl bg-blue-600 py-3 text-sm font-black text-white disabled:opacity-50">{busy === 'cloud' ? '同步中…' : '儲存補藥規劃並同步到雲端'}</button>}
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" disabled={!ready || !!busy} onClick={sendUsb} className="rounded-xl bg-green-600 py-3 text-sm font-black text-white disabled:opacity-50">{busy === 'usb' ? '傳送中…' : '用 USB 寫入藥盒'}</button>
+          <button type="button" disabled={!ready || !!busy} onClick={download} className="rounded-xl bg-gray-100 py-3 text-sm font-bold text-gray-700 disabled:opacity-50">下載 JSON 設定檔</button>
+        </div>
+        <button type="button" disabled={!ready || !!busy} onClick={copyLine} className="w-full rounded-xl bg-gray-100 py-2 text-xs font-bold text-gray-700 disabled:opacity-50">複製藥盒設定（貼到 Arduino 序列埠監控視窗）</button>
+        {usbMsg && <div className="rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-800">{usbMsg}</div>}
+      </div>
+      <div className="text-xs text-gray-500 space-y-1">
+        <p><b>第一次設定：</b>藥盒用 USB 接電腦，用電腦的 Chrome 或 Edge 打開這一頁，按「用 USB 寫入藥盒」選藥盒的序列埠。之後改補藥規劃只要按「同步到雲端」，藥盒會自己更新，不用再接 USB。</p>
+        <p><b>連起來之後：</b>到時間藥盒那一格會亮、會響；按藥盒按鈕＝App 記錄「吃了（實體按鈕）」；在 App 或通知按「我吃了」，藥盒也會停。</p>
+        <p className="text-red-600">JSON 設定檔和複製的那一行含 Wi-Fi 密碼與藥盒代碼，不要傳到群組。藥盒弄丟時按 <button type="button" className="underline font-bold" onClick={() => { if (window.confirm('換新的藥盒代碼後，舊的藥盒就連不上，要重新用 USB 寫入。確定嗎？')) saveCloud(true); }}>換新的藥盒代碼</button>。</p>
+      </div>
+    </div>
+  );
+};
+
 const FamilyApp = ({ data, update, onExit, serverMode }) => {
   // 剛新增長輩切換過來：直接到設定頁，「幫長輩的手機安裝」的 QR 碼會自己打開
   const [tab, setTab] = useState(() => { try { return sessionStorage.getItem('medcare-open-invite') ? 'people' : 'home'; } catch (e) { return 'home'; } });
@@ -5756,6 +6246,8 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
                 </>
               )}
             </div>
+
+            <PillboxWifiCard data={data} update={update} serverMode={serverMode} showToast={showToast} card={card} />
 
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BoltIcon className="w-5 h-5" />Arduino 藥盒（經由 Processing）</h2>

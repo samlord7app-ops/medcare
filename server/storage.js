@@ -18,7 +18,7 @@ const URL_ = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/$/, ''
 const TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 const enabled = !!(URL_ && TOKEN);
 const PREFIX = (process.env.MEDCARE_STORE_PREFIX || 'medcare') + ':';
-// 固定的檔案；另外每位長輩有 e-<id>-store.json、e-<id>-subs.json（從 elders.json 讀出名單）
+// 固定的檔案；另外每位長輩有 e-<id>-store.json、e-<id>-subs.json、e-<id>-box.json（Wi-Fi 藥盒）（從 elders.json 讀出名單）
 const GLOBAL_FILES = ['config.json', 'vapid.json', 'elders.json', 'line.json', 'requests.json', 'invites.json', 'store.json', 'subs.json'];
 const okName = (f) => /^[\w.-]+\.json$/.test(f);
 // 給管理頁「系統狀態」看的備份狀況
@@ -56,7 +56,7 @@ async function pull(dataDir) {
       let n = await getAll(GLOBAL_FILES);
       let ids = [];
       try { ids = JSON.parse(fs.readFileSync(path.join(dataDir, 'elders.json'), 'utf8')).map((e) => e.id).filter((id) => /^[\w-]+$/.test(id)); } catch (e) {}
-      n += await getAll(ids.flatMap((id) => [`e-${id}-store.json`, `e-${id}-subs.json`]));
+      n += await getAll(ids.flatMap((id) => [`e-${id}-store.json`, `e-${id}-subs.json`, `e-${id}-box.json`]));
       console.log(`雲端備份：已從 Upstash 讀回 ${n} 個檔案`);
       status.pulledAt = new Date().toISOString(); status.pulledFiles = n;
       return true;

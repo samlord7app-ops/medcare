@@ -66,6 +66,17 @@ self.addEventListener('push', (event) => {
   let p = {};
   try { p = event.data ? event.data.json() : {}; } catch (e) { p = { title: '用藥小幫手', body: event.data ? event.data.text() : '' }; }
   event.waitUntil((async () => {
+    // 別的地方已經記錄吃了（藥盒按鈕、另一台手機、LINE、家屬）：把通知欄裡這一杯的提醒收掉
+    if (p.kind === 'clear') {
+      const tags = Array.isArray(p.tags) ? p.tags : [p.tag];
+      tags.filter(Boolean).forEach((t) => takenTags.set(t, Date.now()));
+      const open = (await self.registration.getNotifications()).filter((n) => tags.includes(n.tag));
+      if (open.length) { open.forEach((n) => n.close()); return; }
+      // 瀏覽器規定收到推播要顯示通知：通知欄本來就沒有這則，就顯示一下馬上收掉（不出聲）
+      await self.registration.showNotification('已經記錄吃了', { body: '', tag: 'taken-clear', silent: true });
+      (await self.registration.getNotifications({ tag: 'taken-clear' })).forEach((n) => n.close());
+      return;
+    }
     p = await enrich(p).catch(() => p);
     // 吃藥提醒一律跳通知（含聲音、震動）。
     // 以前「App 開著就不跳」：但 iPhone／部分 Android 在 App 退到背景或螢幕鎖住時，

@@ -180,6 +180,7 @@ const addEvent = (events, e) => [{ id: uid(), at: new Date().toISOString(), ...e
 // line.json：[{ userId, role: 'elder'|'family', elderId, at }]，同一個 LINE 帳號可以當好幾位長輩的家屬
 const storeFile = (id) => `e-${id}-store.json`;
 const subsFile = (id) => `e-${id}-subs.json`;
+const boxFile = (id) => `e-${id}-box.json`;   // Wi-Fi 智慧藥盒：燈號配置＋藥盒代碼（沒有藥名、沒有 Wi-Fi 密碼）
 const newBindCode = (taken) => { let c; do { c = String(crypto.randomInt(100000, 1000000)); } while (taken.has(c)); return c; };
 const newElderId = () => 'e' + crypto.randomBytes(4).toString('hex');
 
@@ -230,6 +231,7 @@ const isAdminLine = (userId) => fileCfg.adminLineUsers.includes(userId);
 // 執行中的狀態
 const tenants = new Map();   // id → T
 const byKey = new Map();     // accessKey → T
+const byBox = new Map();     // 藥盒代碼 → T（藥盒只能讀燈號狀態、按「吃了」，不能讀藥單）
 function loadTenant(meta) {
   const T = {
     meta,
@@ -238,9 +240,12 @@ function loadTenant(meta) {
     streams: new Set(),
     presence: { elderAt: 0, hw: 'off' },
     dayState: { date: '', slots: {} },
+    box: readJSON(boxFile(meta.id), null),
+    boxSeen: 0,
   };
   tenants.set(meta.id, T);
   byKey.set(meta.accessKey, T);
+  if (T.box?.token) byBox.set(T.box.token, T);
   return T;
 }
 elders.forEach(loadTenant);
@@ -348,6 +353,13 @@ function findDueDose(d, now = new Date(), earlyMin = 60) {
   return soon ? soon.x : undefined;
 }
 
+// 吃了（不管從哪裡記的：藥盒按鈕、App、通知、LINE、家屬）→ 長輩和照顧的人手機通知欄裡這一杯的提醒收掉，並停止再響
+function clearDose(T, k, key) {
+  stopBurst(T, key);
+  const tags = [...new Set([key, keySlot(key)])].map((x) => `dose-${T.meta.accessKey.slice(0, 8)}-${k}-${x}`);
+  pushTo(T, 'elder', { kind: 'clear', tags, title: '', body: '' }, 600).catch(() => {});
+  pushTo(T, 'watch', { kind: 'clear', tags, title: '', body: '' }, 600).catch(() => {});
+}
 function markTaken(T, key0, source) {
   const k = dateKey();
   const d = T.store.data;
@@ -365,6 +377,7 @@ function markTaken(T, key0, source) {
     logs: { ...dd.logs, [k]: { ...(dd.logs?.[k] || {}), [key]: { ...(prev || {}), status: 'taken', at: new Date().toISOString(), source, ...t } } },
     events: addEvent(dd.events, { type: 'taken', slot: key, source, ...t }),
   }));
+  clearDose(T, k, key);
   return key;
 }
 
@@ -518,6 +531,11 @@ async function tick(T) {
 
 // 客戶端改了資料 → 找出需要通知的變化（都只走手機推播）
 async function onClientChange(T, prev, next) {
+  // App 裡按了「我吃了」：其他手機（長輩的第二台、照顧的人）通知欄的提醒也收掉；藥盒下一次同步就會停
+  const day = dateKey();
+  Object.entries(next?.logs?.[day] || {}).forEach(([key, r]) => {
+    if (r?.status === 'taken' && prev?.logs?.[day]?.[key]?.status !== 'taken') clearDose(T, day, key);
+  });
   const prevCalls = new Set((prev?.calls || []).map((c) => c.id));
   for (const c of next.calls || []) {
     if (prevCalls.has(c.id) || c.ack) continue;
@@ -1143,6 +1161,159 @@ function deleteElder(T) {
   saveElders(); saveLine();
   removeJSON(storeFile(T.meta.id));
   removeJSON(subsFile(T.meta.id));
+  if (T.box?.token) byBox.delete(T.box.token);
+  removeJSON(boxFile(T.meta.id));
+}
+
+// ---------- Wi-Fi 智慧藥盒（ESP32） ----------
+// 家屬在 App「設定 → Wi-Fi 智慧藥盒」排好燈號（幾排、每排幾格、每格幾顆燈），存到這裡。
+// 藥盒每 15 秒來問一次「今天每一格現在是什麼狀態」，按按鈕時回報「吃了」。
+// 藥盒只拿得到：燈號配置、今天每一格的狀態（等待／該吃／已吃／漏服／沒藥）與時間，拿不到藥名。
+// 每一格對到 App 的哪一次服藥（App.jsx 的 boxColForDose 是同一套規則）：
+//   一排有幾格、每一格代表哪一次服藥由家屬排（colDefs：[{ slot, ph }]，ph 空白＝整個時段）
+//   欄位寫整個時段 → 那個時段所有的藥；有寫飯前／隨餐／飯後 → 對到那一杯；
+//   同一時段沒有剛好的那一欄 → 放到時間在它之後最近的那一欄（隨餐、不限的藥算在飯後那一欄）
+const BOX_PRESETS = {
+  '4': [{ slot: 'morning', ph: '' }, { slot: 'noon', ph: '' }, { slot: 'evening', ph: '' }, { slot: 'bedtime', ph: '' }],
+  '6': ['morning', 'noon', 'evening'].flatMap((k) => [{ slot: k, ph: 'pre' }, { slot: k, ph: 'post' }]),
+};
+const BOX_PH_ORDER = { pre: 0, with: 1, post: 2 };
+const BOX_CODES = { morning: 'Morn', noon: 'Noon', evening: 'Eve', bedtime: 'Bed' };
+const boxColForDose = (cols, dose) => {
+  const cand = cols.map((c, i) => ({ c, i })).filter((x) => x.c.slot === dose.slot);
+  if (!cand.length) return -1;
+  const whole = cand.find((x) => !x.c.ph);
+  if (whole) return whole.i;
+  const p = BOX_PH_ORDER[dose.phase || 'with'];
+  const after = cand.filter((x) => BOX_PH_ORDER[x.c.ph] >= p).sort((a, b) => BOX_PH_ORDER[a.c.ph] - BOX_PH_ORDER[b.c.ph])[0];
+  return (after || cand.sort((a, b) => BOX_PH_ORDER[b.c.ph] - BOX_PH_ORDER[a.c.ph])[0]).i;
+};
+const boxColsOf = (box) => (Array.isArray(box?.colDefs) && box.colDefs.length ? box.colDefs : BOX_PRESETS[box?.preset] || []);
+const boxColDoses = (d, box, col, day) => { const cols = boxColsOf(box); return dosesForSlot(d, cols[col]?.slot, day).filter((x) => boxColForDose(cols, x) === col); };
+// App 送來的 box：{ name, preset, rows:[wday...], counts:[...], gap, cells:[[wday,col,on,first,count]...], total }
+function cleanBox(b) {
+  if (!b || typeof b !== 'object') return null;
+  const okCol = (c) => c && SLOTS.some((x) => x.key === c.slot) && ['', 'pre', 'with', 'post'].includes(c.ph || '') && !(c.slot === 'bedtime' && c.ph);
+  const colDefs = Array.isArray(b.colDefs) ? b.colDefs.slice(0, 7).map((c) => ({ slot: c?.slot, ph: c?.ph || '' })) : (BOX_PRESETS[b.preset] || []);
+  if (!colDefs.length || !colDefs.every(okCol) || new Set(colDefs.map((c) => c.slot + c.ph)).size !== colDefs.length) return null;
+  const cols = colDefs.length;
+  const rows = (Array.isArray(b.rows) ? b.rows : []).map(Number).filter((w) => Number.isInteger(w) && w >= 0 && w <= 6);
+  const counts = (Array.isArray(b.counts) ? b.counts : []).map(Number);
+  if (!rows.length || rows.length > 7 || new Set(rows).size !== rows.length) return null;
+  if (counts.length !== cols || counts.some((n) => !Number.isInteger(n) || n < 1 || n > 8)) return null;
+  const gap = Math.max(0, Math.min(20, Number(b.gap) || 0));
+  const off = new Set((Array.isArray(b.off) ? b.off : []).map(Number));
+  // 伺服器自己再算一次 S 型燈號，不直接相信送來的數字
+  const cells = [];
+  let cur = 0;
+  rows.forEach((w, r) => {
+    const order = [...Array(cols).keys()];
+    if (r % 2 === 1) order.reverse();
+    order.forEach((c) => { cells.push([w, c, off.has(r * cols + c) ? 0 : 1, cur, counts[c]]); cur += counts[c]; });
+    if (r < rows.length - 1) cur += gap;
+  });
+  cells.sort((a, b2) => (rows.indexOf(a[0]) * cols + a[1]) - (rows.indexOf(b2[0]) * cols + b2[1]));
+  if (cur > 400) return null;
+  // 每一格的英文代號與時間（藥盒螢幕只能顯示英文；藥盒連不上伺服器時照這個時間提醒）
+  const colInfo = (Array.isArray(b.cols) ? b.cols : []).slice(0, cols).map((c) => ({ c: String(c?.c || '').replace(/[^\w .-]/g, '').slice(0, 10), t: Math.max(0, Math.min(1439, Math.round(Number(c?.t) || 0))) }));
+  const name = String(b.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);   // 藥盒短名（螢幕顯示）
+  return { name, power: b.power === 'usb' ? 'usb' : 'battery', preset: String(b.preset || '').slice(0, 10), colDefs, rows, counts, gap, off: [...off].filter((i) => i >= 0 && i < rows.length * cols), cells, total: cur, cols: colInfo.length === cols ? colInfo : [] };
+}
+// 藥盒要的資料：今天每一格的狀態
+//   st：每一格一個字（跟 cells 同順序）E＝不用亮（沒藥、別天、關掉）W＝還沒到 A＝該吃了 T＝吃了 M＝漏服
+//   pt：今天每一格的服藥時間（分鐘，-1＝沒有），藥盒連不上伺服器時自己照這個時間提醒
+function boxState(T) {
+  const d = T.store.data;
+  const box = T.box?.layout;
+  const now = new Date();
+  const k = dateKey(now);
+  const nm = nowMin(now);
+  const wd = now.getDay();
+  const out = { ok: true, ep: Math.floor(now.getTime() / 1000), wd, nm, v: T.box?.v || '', gr: Number(d?.settings?.graceMin || 30), st: '', pt: [], ring: 0, nx: '', nc: '' };
+  if (!box) return out;
+  // 補藥時：App 正在「一包一包放」→ 要放的格子亮藍燈（gb），放好的亮淡綠（gg）
+  const g = T.boxGuide;
+  if (g && g.until > Date.now()) { out.gd = 1; out.gb = g.cells; out.gg = g.done; }
+  // 補藥流程記下的「今天哪些格子有放藥」：有記錄就只亮放了藥的格子；沒有記錄（沒用補藥流程、或已經超過那次補藥的天數）就照藥單
+  const filled = Array.isArray(T.box?.fill?.dates?.[k]) ? new Set(T.box.fill.dates[k]) : null;
+  const st = [];
+  const pt = [];
+  let next = null;
+  box.cells.forEach(([w, col, on], idx) => {
+    const doses = d && on && w === wd && (!filled || filled.has(idx)) ? boxColDoses(d, box, col, k).filter((x) => {
+      const due = toMin(x.time);
+      const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
+      return !(d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000);
+    }) : [];
+    if (!doses.length) { st.push('E'); pt.push(-1); return; }
+    const recs = doses.map((x) => ({ x, r: doseRec(d.logs, k, x) }));
+    const open = recs.filter((o) => !resolved(o.r));
+    const due = open.filter((o) => toMin(o.x.time) <= nm);
+    pt.push(Math.min(...doses.map((x) => toMin(x.time))));
+    if (due.length) {
+      st.push('A');
+      const snoozed = due.every((o) => { const sn = d.snooze?.[o.x.key]; return sn && sn.date === k && sn.until > now.getTime(); });
+      if (!snoozed) out.ring = 1;
+    } else if (recs.some((o) => o.r?.status === 'missed')) st.push('M');
+    else if (open.length) {
+      st.push('W');
+      const t = Math.min(...open.map((o) => toMin(o.x.time)));
+      if (!next || t < next.t) next = { t, x: open[0].x };
+    } else st.push('T');
+  });
+  out.st = st.join('');
+  out.pt = pt;
+  if (next) { out.nx = minToHM(next.t); out.nc = BOX_CODES[next.x.slot] + (next.x.phase ? ` ${next.x.phase}` : ''); }
+  return out;
+}
+// 按下藥盒按鈕：把指定的格子（沒指定＝現在該吃的每一格）記為吃了
+function boxPress(T, cellIdx) {
+  const d = T.store.data;
+  const box = T.box?.layout;
+  if (!d || !box) return 0;
+  const k = dateKey();
+  const nm = nowMin();
+  const wd = new Date().getDay();
+  const want = Array.isArray(cellIdx) && cellIdx.length ? new Set(cellIdx.map(Number)) : null;
+  const filled = Array.isArray(T.box?.fill?.dates?.[k]) ? new Set(T.box.fill.dates[k]) : null;
+  let n = 0;
+  box.cells.forEach(([w, col, on], i) => {
+    if (!on || w !== wd || (want && !want.has(i)) || (!want && filled && !filled.has(i))) return;
+    for (const x of boxColDoses(d, box, col, k)) {
+      // 沒指定格子時只記「已經到時間、還沒結果」的；有指定（藥盒離線時記下來的）就照指定
+      if (!want && (resolved(doseRec(T.store.data.logs, k, x)) || toMin(x.time) > nm)) continue;
+      if (markTaken(T, x.key, 'arduino')) n++;
+    }
+  });
+  return n;
+}
+const boxInfo = (T) => ({ fillAt: T.box?.fill?.at || null, fillDays: Object.keys(T.box?.fill?.dates || {}).sort(), token: T.box?.token || '', layout: T.box?.layout || null, v: T.box?.v || '', updatedAt: T.box?.updatedAt || null, lastSeen: T.boxSeen || T.box?.lastSeen || 0, fw: T.boxFw || '', ps: T.boxPs || 0 });
+function saveBox(T, patch) {
+  T.box = { ...(T.box || {}), ...patch };
+  writeJSON(boxFile(T.meta.id), T.box);
+}
+const boxFails = new Map();   // ip → { n, t }：亂猜藥盒代碼的擋一小時
+async function handleBoxDevice(req, res, p, url) {
+  const ip = clientIp(req);
+  const f = boxFails.get(ip);
+  if (f && Date.now() - f.t < 3600000 && f.n >= 20) return send(res, 429, { ok: false, error: 'too many' });
+  const T = byBox.get(String(url.searchParams.get('t') || ''));
+  if (!T) { boxFails.set(ip, { n: (f && Date.now() - f.t < 3600000 ? f.n : 0) + 1, t: Date.now() }); return send(res, 401, { ok: false, error: 'bad token' }); }
+  T.boxSeen = Date.now();
+  T.boxFw = String(url.searchParams.get('fw') || '').slice(0, 20);
+  T.boxPs = Number(url.searchParams.get('ps')) || 0;   // 省電：每幾分鐘醒來一次（0＝一直醒著）
+  // 每 10 分鐘把「最後連線」存一次（伺服器重開也看得到）
+  if (!T.box.lastSeenSaved || Date.now() - T.box.lastSeenSaved > 600000) saveBox(T, { lastSeen: T.boxSeen, lastSeenSaved: Date.now() });
+  let took;
+  if (p === '/api/dev/press' && req.method === 'POST') {
+    const body = await readJsonBody(req).catch(() => ({}));
+    took = boxPress(T, body.cells);
+  } else if (p !== '/api/dev/sync') return send(res, 404, { ok: false });
+  const out = boxState(T);
+  if (took !== undefined) out.took = took;
+  // 藥盒手上的配置版本不同 → 一起送新的配置
+  if (url.searchParams.get('v') !== (T.box.v || '') && T.box.layout) out.box = T.box.layout;
+  return send(res, 200, out);
 }
 
 // ---------- HTTP ----------
@@ -1382,6 +1553,8 @@ const server = http.createServer(async (req, res) => {
     // 開通碼（公開，不用存取碼）：查狀態、開通一個新的家庭
     if (p === '/api/invite/check' || p === '/api/invite/redeem') return await handleInvitePublic(req, res, p);
     if (p === '/api/join/hello' || p === '/api/join/wait') return await handleJoinPublic(req, res, p);
+    // Wi-Fi 智慧藥盒：用藥盒代碼（不是家庭存取碼）
+    if (p.startsWith('/api/dev/')) return await handleBoxDevice(req, res, p, url);
     // 專業人員協助設定：專業人員的手機沒有存取碼，靠一次性的協助代碼（sid）
     const am = p.match(/^\/api\/assist\/([A-Za-z0-9_-]{16,64})(\/[a-z]+)?$/);
     if (am && (am[2] === '/status' || am[2] === '/payload' || am[2] === '/parse' || am[2] === '/ocr')) return await handleAssistPublic(req, res, am[1], am[2]);
@@ -1562,6 +1735,49 @@ const server = http.createServer(async (req, res) => {
         console.warn('處方箋辨識失敗', e.message);
         return send(res, 502, { error: e.message });
       }
+    }
+    if (p === '/api/box' && req.method === 'GET') return send(res, 200, { ...boxInfo(T), now: boxState(T) });
+    if (p === '/api/box' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const layout = cleanBox(body.box);
+      if (!layout) return send(res, 400, { error: '藥盒配置不正確（每一格的時間不能重複；天數、每格燈數要是 1～8 的數字）' });
+      if (!T.box?.token || body.newToken) {
+        if (T.box?.token) byBox.delete(T.box.token);
+        const token = randKey() + randKey();
+        byBox.set(token, T);
+        saveBox(T, { token });
+      }
+      // 格子排法改了 → 之前補藥記的格子編號對不上，清掉（照藥單亮）
+      const sameCells = JSON.stringify(T.box?.layout?.cells?.map((c) => [c[0], c[1]])) === JSON.stringify(layout.cells.map((c) => [c[0], c[1]])) && JSON.stringify(T.box?.layout?.colDefs) === JSON.stringify(layout.colDefs);
+      saveBox(T, { layout, v: Date.now().toString(36), updatedAt: new Date().toISOString(), ...(sameCells ? {} : { fill: null }) });
+      return send(res, 200, boxInfo(T));
+    }
+    // 補藥流程完成：記下每一天哪些格子有放藥（只有格子編號和日期，沒有藥名）
+    if (p === '/api/box/fill' && req.method === 'PUT') {
+      if (!T.box?.layout) return send(res, 400, { error: '還沒設定藥盒' });
+      const body = await readJsonBody(req);
+      const n = T.box.layout.cells.length;
+      const dates = {};
+      Object.entries(body.dates && typeof body.dates === 'object' ? body.dates : {}).slice(0, 40).forEach(([day, ids]) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && Array.isArray(ids)) dates[day] = [...new Set(ids.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < n))];
+      });
+      saveBox(T, { fill: { dates, at: new Date().toISOString(), v: T.box.v } });
+      return send(res, 200, { ok: true });
+    }
+    // 補藥「一包一包放」：要放的格子亮藍燈（15 分鐘沒更新就自動關掉）
+    if (p === '/api/box/guide' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const n = T.box?.layout?.cells?.length || 0;
+      const ids = (a) => (Array.isArray(a) ? [...new Set(a.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < n))] : []);
+      const cells = ids(body.cells);
+      T.boxGuide = cells.length || ids(body.done).length ? { cells, done: ids(body.done), until: Date.now() + 15 * 60000 } : null;
+      return send(res, 200, { ok: true, online: !!T.boxSeen && Date.now() - T.boxSeen < 60000 });
+    }
+    if (p === '/api/box' && req.method === 'DELETE') {
+      if (T.box?.token) byBox.delete(T.box.token);
+      T.box = null;
+      removeJSON(boxFile(T.meta.id));
+      return send(res, 200, { ok: true });
     }
     if (p === '/api/info') {
       return send(res, 200, {
