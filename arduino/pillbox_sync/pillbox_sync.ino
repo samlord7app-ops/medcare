@@ -67,6 +67,35 @@ const uint32_t ONLINE_MS        = 90000; // 超過 90 秒沒拿到伺服器資�
 #define NONE_MIN  -1
 const char* DAY_NAME[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
 
+// 資料結構放在最前面：Arduino IDE 會把函式宣告自動插到第一個函式前面，
+// 結構要比那裡更早定義，不然會出現「'Layout' has not been declared」
+struct Cell { uint8_t wday; uint8_t col; bool on; uint16_t first; uint8_t count; };
+struct Layout {
+  char     name[8] = "";          // 藥盒短名（App 設定，例如 DAD、ME），螢幕左上角顯示
+  bool     battery = false;       // 供電方式：true＝電池（省電睡眠）
+  uint8_t  n = 0;
+  Cell     cells[MAX_CELLS];
+  uint16_t total = 0;
+  uint8_t  ncols = 0;
+  char     colCode[MAX_COLS][11];
+  int16_t  colMin[MAX_COLS];
+};
+struct SrvState {                 // 伺服器最後一次回覆（存在 RTC 記憶體：睡醒還記得）
+  bool     ok;                    // 拿到過資料
+  int16_t  yday;                  // 那份資料是哪一天的（一年第幾天）
+  int8_t   wd;
+  char     st[MAX_CELLS + 1];
+  int16_t  pt[MAX_CELLS];
+  bool     ring;
+  int16_t  grace;
+  char     nx[6];
+  char     nc[12];
+  char     v[24];
+  bool     guide;                 // 家屬正在 App 補藥：照 App 亮藍燈帶路
+  bool     gBlue[MAX_CELLS];      // 現在要放的格子（藍燈）
+  bool     gDone[MAX_CELLS];      // 放好的格子（淡綠）
+};
+
 // =============================================================
 //  小型 JSON 讀取（只讀不寫；夠用就好）
 // =============================================================
@@ -160,32 +189,7 @@ static const char* jNext(const char* p) {    // 下一個元素；沒有了 → 
 // =============================================================
 //  資料
 // =============================================================
-struct Cell { uint8_t wday; uint8_t col; bool on; uint16_t first; uint8_t count; };
-struct Layout {
-  char     name[8] = "";          // 藥盒短名（App 設定，例如 DAD、ME），螢幕左上角顯示
-  bool     battery = false;       // 供電方式：true＝電池（省電睡眠）
-  uint8_t  n = 0;
-  Cell     cells[MAX_CELLS];
-  uint16_t total = 0;
-  uint8_t  ncols = 0;
-  char     colCode[MAX_COLS][11];
-  int16_t  colMin[MAX_COLS];
-};
-struct SrvState {                 // 伺服器最後一次回覆（存在 RTC 記憶體：睡醒還記得）
-  bool     ok;                    // 拿到過資料
-  int16_t  yday;                  // 那份資料是哪一天的（一年第幾天）
-  int8_t   wd;
-  char     st[MAX_CELLS + 1];
-  int16_t  pt[MAX_CELLS];
-  bool     ring;
-  int16_t  grace;
-  char     nx[6];
-  char     nc[12];
-  char     v[24];
-  bool     guide;                 // 家屬正在 App 補藥：照 App 亮藍燈帶路
-  bool     gBlue[MAX_CELLS];      // 現在要放的格子（藍燈）
-  bool     gDone[MAX_CELLS];      // 放好的格子（淡綠）
-};
+
 
 Layout   lay;                     // 目前用的配置
 Layout   newLay;                  // 網路那邊收到的新配置（主程式換上去）

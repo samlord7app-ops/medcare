@@ -5439,11 +5439,16 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
   const sendUsb = async () => {
     if (needWifi()) return;
     if (!navigator.serial) { showToast('這台裝置不能用 USB 傳送，請用電腦的 Chrome 或 Edge，或改用「複製藥盒設定」'); return; }
-    if (!window.confirm(`要寫入「${who}」的藥盒嗎？\n\n請確認現在插在電腦上的是 ${who} 的藥盒（短名 ${tag}）。寫錯的話，那個藥盒會跟著${who}的藥單提醒。`)) return;
+    // 先叫出「選序列埠」視窗：瀏覽器規定一定要在按下按鈕的當下叫，中間先跳確認框的話會被瀏覽器擋掉（什麼都不會出現）
     let port;
     try {
       port = await navigator.serial.requestPort();
-    } catch (e) { return; }
+    } catch (e) {
+      if (e?.name === 'NotFoundError') { setUsbMsg('沒有選序列埠（清單是空的話：換一條能傳資料的 USB 線、關掉 Arduino IDE，再按一次）'); return; }
+      setUsbMsg(`⚠ 瀏覽器不讓網頁用 USB：${e?.message || e}。請用電腦版 Chrome 或 Edge，或改用「複製藥盒設定」`);
+      return;
+    }
+    if (!window.confirm(`要寫入「${who}」的藥盒嗎？\n\n請確認現在插在電腦上的是 ${who} 的藥盒（短名 ${tag}）。寫錯的話，那個藥盒會跟著${who}的藥單提醒。`)) return;
     setBusy('usb'); setUsbMsg('連接藥盒中…（藥盒會重新開機，最多等 25 秒）');
     const line = deviceLine(buildPayload(await withToken()));
     let reader; let writer; let text = '';
