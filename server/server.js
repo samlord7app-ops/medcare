@@ -1238,13 +1238,17 @@ function boxState(T) {
   const filled = Array.isArray(T.box?.fill?.dates?.[k]) ? new Set(T.box.fill.dates[k]) : null;
   const st = [];
   const pt = [];
+  // 為什麼不亮（給 App 顯示，方便找原因）：X 雲端沒有藥單 O 關掉 D 不是今天 F 這次補藥沒放 N 這個時段沒藥 I 裝 App 之前的時間
+  const why = [];
   let next = null;
   box.cells.forEach(([w, col, on], idx) => {
-    const doses = d && on && w === wd && (!filled || filled.has(idx)) ? boxColDoses(d, box, col, k).filter((x) => {
+    const all = d && on && w === wd ? boxColDoses(d, box, col, k) : [];
+    const doses = (!filled || filled.has(idx)) ? all.filter((x) => {
       const due = toMin(x.time);
       const dueAt = new Date(now); dueAt.setHours(Math.floor(due / 60), due % 60, 0, 0);
       return !(d.installedAt && dueAt.getTime() < new Date(d.installedAt).getTime() - 60000);
     }) : [];
+    why.push(!d ? 'X' : !on ? 'O' : w !== wd ? 'D' : !all.length ? 'N' : filled && !filled.has(idx) ? 'F' : !doses.length ? 'I' : '-');
     if (!doses.length) { st.push('E'); pt.push(-1); return; }
     const recs = doses.map((x) => ({ x, r: doseRec(d.logs, k, x) }));
     const open = recs.filter((o) => !resolved(o.r));
@@ -1263,6 +1267,8 @@ function boxState(T) {
   });
   out.st = st.join('');
   out.pt = pt;
+  out.why = why.join('') || '';
+  out.meds = d ? (d.meds || []).length : -1;   // 雲端藥單有幾種藥（只有數量）
   if (next) { out.nx = minToHM(next.t); out.nc = BOX_CODES[next.x.slot] + (next.x.phase ? ` ${next.x.phase}` : ''); }
   return out;
 }

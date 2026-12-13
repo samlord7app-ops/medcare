@@ -4204,7 +4204,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     // Wi-Fi 智慧藥盒：告訴伺服器每一天哪幾格有放藥（只有格子號碼和日期，沒有藥名）→ 藥盒只亮放了藥的格子
     // 補藥流程裡改過的藥盒排法：一起存進設定、同步到雲端（藥盒自己會更新），再記下哪幾格有放藥
     const W = o.box === 'wifi' ? o.wbox : null;
-    if (W && serverMode) {
+    // 這次沒有任何藥放進藥盒格子（全部整袋放）→ 不記補藥紀錄，藥盒照藥單亮
+    if (W && serverMode && cells.some((c) => c.box !== undefined)) {
       const dates = {};
       for (let i = 0; i < o.days; i++) dates[shiftDay(start, i)] = [];
       cells.filter((c) => c.box !== undefined).forEach((c) => { (dates[c.date] = dates[c.date] || []).push(c.box); });
@@ -5328,6 +5329,7 @@ const BOX_STATE = {
   A: ['該吃了', 'bg-amber-400 text-white'], T: ['吃了', 'bg-green-500 text-white'], M: ['漏服', 'bg-red-500 text-white'],
   W: ['還沒到', 'bg-blue-100 text-blue-700'], E: ['不亮', 'bg-gray-100 text-gray-400'],
 };
+const BOX_WHY = { X: '雲端沒有藥單', O: '這格關掉了', F: '這次補藥沒放', N: '這時段沒藥', I: '裝 App 前' };
 const agoText = (ms) => { if (!ms) return '還沒連線過'; const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? '剛剛' : s < 3600 ? `${Math.round(s / 60)} 分鐘前` : s < 86400 ? `${Math.round(s / 3600)} 小時前` : `${Math.round(s / 86400)} 天前`; };
 
 // embedded：放在補藥流程裡（同一頁完成補藥規劃和藥盒設置）；onLayout：排法一改就告訴補藥流程
@@ -5597,6 +5599,23 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
       </section>
 
       {!tagOk && <p className="text-sm text-red-600 font-bold">請填藥盒短名（英文或數字），例如 DAD、MOM、ME</p>}
+      {serverMode && cloud?.now && (() => {
+        // 找「該亮卻不亮」的原因：雲端的藥單、補藥紀錄
+        const localN = (data.meds || []).length;
+        const today = dateKey();
+        const byFill = (cloud.fillDays || []).includes(today);
+        return (
+          <>
+            {cloud.now.meds === 0 && localN > 0 && <div className="rounded-xl bg-red-50 border-2 border-red-200 p-3 text-sm font-bold text-red-800">雲端上「{who}」沒有藥單，但這台有 {localN} 種藥：這台的資料還沒同步到雲端（或藥盒綁的是別人）。請在這台按一次「同步」，或確認最上面切換到的是{who}。</div>}
+            {byFill && (
+              <div className="rounded-xl bg-amber-50 border-2 border-amber-200 p-3 text-sm text-amber-900">
+                <b>今天照「補藥紀錄」亮燈：</b>只有補藥時有放藥的格子會亮（顯示「這次補藥沒放」的格子不會亮）。
+                <button type="button" onClick={async () => { await api('/api/box/fill', { method: 'PUT', body: JSON.stringify({ dates: {} }) }).catch(() => {}); loadCloud(); showToast('已改回照藥單亮燈'); }} className="ml-1 underline font-black">改回照藥單亮</button>
+              </div>
+            )}
+          </>
+        );
+      })()}
       {!map.valid ? <p className="text-sm text-red-600 font-bold">{map.error}</p> : !rows.length ? <p className="text-sm text-red-600 font-bold">請至少選一天</p> : (
         <section className="rounded-xl bg-slate-50 p-3 border border-slate-200 space-y-2">
           <div className="flex justify-between items-center gap-2 text-sm font-bold text-slate-700">
@@ -5613,7 +5632,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
                   <div className="font-bold">{BOX_DAYS[c.wday].slice(1)}{colLabel(col)}</div>
                   <div className="font-mono text-gray-500">燈 {c.count > 1 ? `${c.leds[0]}–${c.leds[c.leds.length - 1]}` : c.leds[0]}</div>
                   {c.on && !has && <div className="text-gray-400">沒藥</div>}
-                  {s && BOX_STATE[s] && <div className={`mt-0.5 rounded px-1 font-bold ${BOX_STATE[s][1]}`}>{BOX_STATE[s][0]}</div>}
+                  {s && BOX_STATE[s] && <div className={`mt-0.5 rounded px-1 font-bold ${BOX_STATE[s][1]}`}>{s === 'E' && BOX_WHY[cloud?.now?.why?.[c.id]] ? BOX_WHY[cloud.now.why[c.id]] : BOX_STATE[s][0]}</div>}
                 </button>
               );
             })}
