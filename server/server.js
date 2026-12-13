@@ -1268,6 +1268,8 @@ function boxState(T) {
   out.st = st.join('');
   out.pt = pt;
   out.why = why.join('') || '';
+  // 每一欄今天最早可能的吃藥時間（分鐘）：省電的藥盒照這個醒來看一下（睡著時 App 才加的藥也不會漏）
+  out.ct = d ? boxColsOf(box).map((c) => toMin(c.ph || c.slot === 'bedtime' ? doseTime(d.settings, c.slot, c.ph || null) : doseTime(d.settings, c.slot, 'pre'))) : [];
   out.meds = d ? (d.meds || []).length : -1;   // 雲端藥單有幾種藥（只有數量）
   if (next) { out.nx = minToHM(next.t); out.nc = BOX_CODES[next.x.slot] + (next.x.phase ? ` ${next.x.phase}` : ''); }
   return out;

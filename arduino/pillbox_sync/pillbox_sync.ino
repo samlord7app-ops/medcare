@@ -34,7 +34,7 @@
 #include <driver/rtc_io.h>
 #include <driver/gpio.h>
 
-#define FW_VERSION "3"
+#define FW_VERSION "4"
 
 // ---------- 1. 腳位（和試作版一樣） ----------
 #define LED_PIN     16
@@ -48,10 +48,11 @@
 // ---------- 2. 省電（電池供電時；在 App「設定 → Wi-Fi 智慧藥盒 → 供電方式」選）----------
 //  電池：平常深度睡眠（幾乎不耗電），只有這些時候醒來：
 //    ・到吃藥時間（響 RING_AWAKE_SEC 秒；沒吃就每 REPEAT_MIN 分鐘再醒來響一輪，直到吃了或漏服）
+//    ・每一格的時間到（就算睡前那格之前沒藥也會醒來看一下：App 剛加了藥也不會漏）
 //    ・每 SLEEP_SYNC_MIN 分鐘醒來一次，跟 App 對一下（改了設定、換日）
 //    ・按一下按鈕（吃了、看狀態、補藥時叫醒它亮藍燈）
 //  USB 插電：一直醒著，跟之前一樣
-const uint32_t SLEEP_SYNC_MIN = 60;     // 睡覺時每幾分鐘醒來跟 App 對一次
+const uint32_t SLEEP_SYNC_MIN = 30;     // 睡覺時每幾分鐘醒來跟 App 對一次（App 改了時間、加了藥，最晚這麼久藥盒就知道）
 const uint32_t RING_AWAKE_SEC = 60;     // 時間到醒著提醒幾秒（前 30 秒每秒嗶一聲）
 const uint32_t REPEAT_MIN     = 5;      // 沒吃：幾分鐘後再醒來提醒一輪（和手機一樣）
 
@@ -94,6 +95,8 @@ struct SrvState {                 // 伺服器最後一次回覆（存在 RTC �
   bool     guide;                 // 家屬正在 App 補藥：照 App 亮藍燈帶路
   bool     gBlue[MAX_CELLS];      // 現在要放的格子（藍燈）
   bool     gDone[MAX_CELLS];      // 放好的格子（淡綠）
+  int16_t  ct[MAX_COLS];          // 每一欄今天最早可能的吃藥時間（分鐘）：睡覺時照這個醒來看一下
+  uint8_t  nct;
 };
 
 // =============================================================
@@ -371,6 +374,8 @@ void applySync(const String& body) {
   for (const char* p = jArr(jGet(j, "gb")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gBlue[id] = true; }
   for (const char* p = jArr(jGet(j, "gg")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gDone[id] = true; }
   srv.grace = (int16_t)jNum(jGet(j, "gr"), 30);
+  srv.nct = 0;
+  for (const char* p = jArr(jGet(j, "ct")); p && srv.nct < MAX_COLS; p = jNext(p)) srv.ct[srv.nct++] = (int16_t)jNum(p, NONE_MIN);
   jStr(jGet(j, "nx"), srv.nx, sizeof(srv.nx));
   jStr(jGet(j, "nc"), srv.nc, sizeof(srv.nc));
   char v[24];
@@ -743,7 +748,9 @@ void setup() {
 bool syncedThisWake() { return srvAtMs != 0; }
 void goSleep(uint32_t sec, const char* why) {
   if (sec < 20) sec = 20;
-  Serial.printf("[sleep] %lu s (%s)\n", (unsigned long)sec, why);
+  time_t wakeAt = time(nullptr) + sec;
+  struct tm w; localtime_r(&wakeAt, &w);
+  Serial.printf("[sleep] %lu s (%s) -> wake at %02d:%02d:%02d\n", (unsigned long)sec, why, w.tm_hour, w.tm_min, w.tm_sec);
   Serial.flush();
   buzzer(false);
   strip.clear(); strip.show();
@@ -782,11 +789,20 @@ void maybeSleep(bool timeOk, const tm& t) {
   if (next <= now + 60) next = now + SLEEP_SYNC_MIN * 60;
   if (anyA && now + REPEAT_MIN * 60 < next) { next = now + REPEAT_MIN * 60; why = "remind again"; }
   for (int i = 0; i < lay.n; i++) {
-    if (states[i] != 'W') continue;
-    int m = srvToday(t) ? srv.pt[i] : lay.colMin[lay.cells[i].col];
-    if (m < 0 || m < nowMin) continue;
-    uint32_t at = dayStart + m * 60 + 5;      // 時間到後 5 秒醒來（伺服器那時已經算「該吃了」）
-    if (at > now && at < next) { next = at; why = "next dose"; }
+    const Cell& c = lay.cells[i];
+    if (!c.on || c.wday != t.tm_wday) continue;
+    // 1) 還沒到的吃藥時間（伺服器給的；沒有就照每欄的時間）
+    if (states[i] == 'W') {
+      int m = srvToday(t) ? srv.pt[i] : lay.colMin[c.col];
+      uint32_t at = dayStart + m * 60 + 5;    // 時間到後 5 秒醒來（伺服器那時已經算「該吃了」）
+      if (m >= nowMin && at > now && at < next) { next = at; why = "next dose"; }
+    }
+    // 2) 現在不亮的格子也在那一欄的時間醒來看一下：睡著時 App 才加的藥、改的時間也不會漏掉
+    if (states[i] == 'E' || states[i] == 'W') {
+      int m = srvToday(t) && c.col < srv.nct ? srv.ct[c.col] : lay.colMin[c.col];
+      uint32_t at = dayStart + m * 60 + 5;
+      if (m >= 0 && m >= nowMin && at > now && at < next) { next = at; why = "check slot time"; }
+    }
   }
   uint32_t midnight = dayStart + 24 * 3600 + 60;
   if (midnight < next) { next = midnight; why = "new day"; }
