@@ -5454,6 +5454,12 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
     let reader; let writer; let text = '';
     try {
       await port.open({ baudRate: 115200 });
+      // 讓藥盒乾淨地重開一次（和 Arduino 上傳完一樣）：RTS 拉一下＝按 EN 重開，DTR 不動＝正常開機（不是燒錄模式）
+      try {
+        await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+        await new Promise((r) => setTimeout(r, 120));
+        await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+      } catch (e) {}
       writer = port.writable.getWriter();
       reader = port.readable.getReader();
       const dec = new TextDecoder();
@@ -5461,7 +5467,11 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
       let done = false;
       (async () => { try { while (!done) { const { value, done: end } = await reader.read(); if (end) break; text += dec.decode(value); } } catch (e) {} })();
       const waitFor = async (re, ms, poke) => { const t0 = Date.now(); let last = 0; while (Date.now() - t0 < ms) { if (re.test(text)) return true; if (poke && Date.now() - last > 700) { last = Date.now(); await writer.write(enc.encode(poke)); } await new Promise((r) => setTimeout(r, 100)); } return re.test(text); };
-      if (!(await waitFor(/PBX-HELLO[^\n]*cfg=/, 25000, 'PBX?\n'))) throw new Error('藥盒沒有回應：確認已燒錄新版程式、USB 線可以傳資料（不是只能充電的線）、Arduino 的序列埠監控視窗已關掉');
+      if (!(await waitFor(/PBX-HELLO[^\n]*cfg=/, 25000, 'PBX?\n'))) {
+        // 把藥盒傳回來的文字附上，方便看卡在哪裡（亂碼＝速率不對或開機訊息；完全沒有＝沒連到藥盒）
+        const got = text.replace(/[^\x20-\x7e\n]/g, '?').trim().slice(-160);
+        throw new Error(`藥盒沒有回應：確認已燒錄新版程式、USB 線可以傳資料（不是只能充電的線）、Arduino 的序列埠監控視窗已關掉。${got ? `\n藥盒傳來：${got}` : '\n（完全沒收到藥盒的文字：可能選錯序列埠）'}`);
+      }
       // 這個藥盒原本是誰的：短名不一樣 → 再問一次，避免把別人的藥盒改掉
       const was = ((text.match(/PBX-HELLO[^\n]*name=([A-Z0-9]*)/) || [])[1] || '');
       if (was && was !== tag && !window.confirm(`⚠ 這個藥盒現在是「${was}」的，不是「${tag}」。\n\n確定要改成${who}的藥盒嗎？（原本的設定會被蓋掉）`)) throw new Error(`已取消：插著的是 ${was} 的藥盒，請換成${who}的藥盒再寫入`);
@@ -5619,7 +5629,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
           <button type="button" disabled={!ready || !!busy} onClick={download} className="rounded-xl bg-gray-100 py-3 text-sm font-bold text-gray-700 disabled:opacity-50">下載 JSON 設定檔</button>
         </div>
         <button type="button" disabled={!ready || !!busy} onClick={copyLine} className="w-full rounded-xl bg-gray-100 py-2 text-xs font-bold text-gray-700 disabled:opacity-50">複製藥盒設定（貼到 Arduino 序列埠監控視窗）</button>
-        {usbMsg && <div className="rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-800">{usbMsg}</div>}
+        {usbMsg && <div className="rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-800 whitespace-pre-wrap break-all">{usbMsg}</div>}
       </div>
       <div className="text-xs text-gray-500 space-y-1">
         <p><b>第一次設定：</b>藥盒用 USB 接電腦，用電腦的 Chrome 或 Edge 打開這一頁，按「用 USB 寫入藥盒」選藥盒的序列埠。之後改補藥規劃只要按「同步到雲端」，藥盒會自己更新，不用再接 USB。</p>
