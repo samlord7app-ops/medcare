@@ -34,7 +34,7 @@
 #include <driver/rtc_io.h>
 #include <driver/gpio.h>
 
-#define FW_VERSION "4"
+#define FW_VERSION "5"
 
 // ---------- 1. 腳位（和試作版一樣） ----------
 #define LED_PIN     16
@@ -47,16 +47,15 @@
 
 // ---------- 2. 省電（電池供電時；在 App「設定 → Wi-Fi 智慧藥盒 → 供電方式」選）----------
 //  電池：平常深度睡眠（幾乎不耗電），只有這些時候醒來：
-//    ・到吃藥時間（響 RING_AWAKE_SEC 秒；沒吃就每 REPEAT_MIN 分鐘再醒來響一輪，直到吃了或漏服）
+//    ・到吃藥時間（連續響 RING_SEC 秒；沒吃就照 App 的「提醒間隔」再醒來響一輪，直到吃了或漏服）
 //    ・每一格的時間到（就算睡前那格之前沒藥也會醒來看一下：App 剛加了藥也不會漏）
 //    ・每 SLEEP_SYNC_MIN 分鐘醒來一次，跟 App 對一下（改了設定、換日）
 //    ・按一下按鈕（吃了、看狀態、補藥時叫醒它亮藍燈）
 //  USB 插電：一直醒著，跟之前一樣
 const uint32_t SLEEP_SYNC_MIN = 30;     // 睡覺時每幾分鐘醒來跟 App 對一次（App 改了時間、加了藥，最晚這麼久藥盒就知道）
-const uint32_t RING_AWAKE_SEC = 60;     // 時間到醒著提醒幾秒（前 30 秒每秒嗶一聲）
-const uint32_t REPEAT_MIN     = 5;      // 沒吃：幾分鐘後再醒來提醒一輪（和手機一樣）
+const uint32_t RING_SEC       = 15;     // 時間到：連續響幾秒（按按鈕就停）
+const uint32_t REPEAT_MIN     = 5;      // 沒吃：幾分鐘後再響一輪（App 有設定「提醒間隔」就照 App 的）
 
-const uint32_t REMIND_AGAIN_MIN = 30;   // 超過 30 分鐘沒按，改成急促提醒
 const uint32_t SYNC_MS          = 10000; // 平常每 10 秒問一次伺服器
 const uint32_t SYNC_GUIDE_MS    = 2000;  // 家屬正在補藥（藍燈帶路）時每 2 秒問一次
 const uint32_t SYNC_FAST_MS     = 5000;  // 有格子該吃時每 5 秒問一次（App 按了吃了，藥盒很快就停）
@@ -95,6 +94,7 @@ struct SrvState {                 // 伺服器最後一次回覆（存在 RTC �
   bool     guide;                 // 家屬正在 App 補藥：照 App 亮藍燈帶路
   bool     gBlue[MAX_CELLS];      // 現在要放的格子（藍燈）
   bool     gDone[MAX_CELLS];      // 放好的格子（淡綠）
+  int16_t  rp;                    // App 的「提醒間隔」（分鐘）
   int16_t  ct[MAX_COLS];          // 每一欄今天最早可能的吃藥時間（分鐘）：睡覺時照這個醒來看一下
   uint8_t  nct;
 };
@@ -209,6 +209,9 @@ bool hasCfg = false;
 // 每一格在本機的狀態
 RTC_DATA_ATTR uint32_t takenEp[MAX_CELLS];  // 這台藥盒按下「吃了」的時間（epoch 秒，0＝沒有）
 uint32_t activeSince[MAX_CELLS];  // 開始「該吃了」的時間（millis）
+uint32_t demoSinceEp[MAX_CELLS];  // 示範：開始的時間（epoch 秒）
+int32_t  ringRound[MAX_CELLS];    // 這一格現在響到第幾輪（-1＝還沒響）
+uint32_t ringFromMs[MAX_CELLS];   // 這一輪開始響的時間（millis）
 bool     demo[MAX_CELLS];         // 示範模式
 RTC_DATA_ATTR bool pending[MAX_CELLS];      // 還沒送到伺服器的「吃了」（睡醒後補送）
 RTC_DATA_ATTR int  lastYday;
@@ -374,6 +377,7 @@ void applySync(const String& body) {
   for (const char* p = jArr(jGet(j, "gb")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gBlue[id] = true; }
   for (const char* p = jArr(jGet(j, "gg")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gDone[id] = true; }
   srv.grace = (int16_t)jNum(jGet(j, "gr"), 30);
+  srv.rp = (int16_t)jNum(jGet(j, "rp"), REPEAT_MIN);
   srv.nct = 0;
   for (const char* p = jArr(jGet(j, "ct")); p && srv.nct < MAX_COLS; p = jNext(p)) srv.ct[srv.nct++] = (int16_t)jNum(p, NONE_MIN);
   jStr(jGet(j, "nx"), srv.nx, sizeof(srv.nx));
@@ -504,6 +508,7 @@ void lcdShow(const char* line1, const char* line2) {
 }
 
 void beep(uint16_t ms) { beepUntil = millis() + ms; }
+bool ringingNow();
 void buzzer(bool on) {
   static bool sounding = false;
   if (on == sounding) return;
@@ -512,6 +517,15 @@ void buzzer(bool on) {
   digitalWrite(BUZZER_PIN, on ? HIGH : LOW);
 #else
   if (on) tone(BUZZER_PIN, BUZZER_FREQ); else noTone(BUZZER_PIN);
+#endif
+}
+// 響的時候每 250 毫秒換一次音高（無源蜂鳴器）：比單一長音更像鬧鐘
+void buzzerWarble() {
+#if !USE_ACTIVE_BUZZER
+  static uint32_t last = 0; static bool hi = false;
+  if (!ringingNow() || millis() - last < 250) return;
+  last = millis(); hi = !hi;
+  tone(BUZZER_PIN, hi ? BUZZER_FREQ : BUZZER_FREQ - 500);
 #endif
 }
 
@@ -540,30 +554,46 @@ void renderLeds() {
   strip.show();
 }
 
+// 提醒間隔（分鐘）：照 App 的設定，最少 2 分鐘
+uint32_t repeatSec() { int r = srv.rp > 0 ? srv.rp : REPEAT_MIN; return (uint32_t)max(2, r) * 60; }
+// 這一格今天的吃藥時間（epoch 秒；示範用按下的時間）；0＝不知道
+uint32_t dueEpOf(int i, const tm& t) {
+  if (demo[i]) return demoSinceEp[i];
+  int m = srvToday(t) ? srv.pt[i] : lay.colMin[lay.cells[i].col];
+  if (m < 0) return 0;
+  uint32_t now = nowEp();
+  return now - ((t.tm_hour * 60 + t.tm_min) * 60 + t.tm_sec) + m * 60;
+}
+// 現在第幾輪：吃藥時間開始算，每「提醒間隔」一輪（第 0 輪＝時間剛到）
+int32_t roundOf(int i, const tm& t) {
+  uint32_t due = dueEpOf(i, t), now = nowEp();
+  if (!due || now < due) return 0;
+  return (int32_t)((now - due) / repeatSec());
+}
+// 更新每一格「這一輪從什麼時候開始響」：進入新的一輪（或剛醒來）就從現在起響 RING_SEC 秒
+void updateRings(const tm& t) {
+  for (int i = 0; i < lay.n; i++) {
+    if (states[i] != 'A') { ringRound[i] = -1; continue; }
+    int32_t k = roundOf(i, t);
+    if (k != ringRound[i]) { ringRound[i] = k; ringFromMs[i] = millis(); }
+  }
+}
+bool ringingNow() {
+  for (int i = 0; i < lay.n; i++) {
+    if (states[i] != 'A' || ringRound[i] < 0) continue;
+    // 在 App 按了「等一下（延後）」→ 只亮燈不響；示範和離線時照響
+    if (!(demo[i] || !online() || srv.ring)) continue;
+    if (millis() - ringFromMs[i] < RING_SEC * 1000UL) return true;
+  }
+  return false;
+}
+
 void renderBuzzer() {
   uint32_t now = millis();
   bool on = now < beepUntil;
   if (guiding()) { buzzer(on); return; }               // 補藥時不響
-  uint32_t longest = 0;
-  bool ring = false;
-  for (int i = 0; i < lay.n; i++) {
-    if (states[i] != 'A') continue;
-    // 伺服器說「等一下（延後）」→ 只亮燈不響；示範和離線時照響
-    if (demo[i] || !online() || srv.ring) { ring = true; longest = max(longest, now - activeSince[i]); }
-  }
-  // 電池剛睡醒、還沒跟伺服器對（最多等 15 秒）：先只亮燈不響，免得 App 已經記吃了還響一下
-  if (ring && lay.battery && cfgUrl[0] && !syncedThisWake() && millis() - wakeMs < 15000) ring = false;
-  if (ring && lay.battery) {
-    // 電池：這一輪醒來的前 30 秒每秒嗶一聲（和手機一樣），之後安靜等睡覺
-    on = on || (longest < 30000 && (now % 1000) < 200);
-  } else if (ring) {
-    if (longest < REMIND_AGAIN_MIN * 60000UL) {
-      uint32_t p = now % 10000;                 // 每 10 秒「嗶嗶」兩聲
-      on = on || (p < 600 && (p % 300) < 150);
-    } else {
-      on = on || (now % 3000) < 300;            // 超過 30 分鐘：每 3 秒嗶一聲
-    }
-  }
+  // 時間到：連續響 RING_SEC 秒（兩個音高交替，比較像鬧鐘、比較聽得到），按按鈕就停
+  if (ringingNow()) on = true;
   buzzer(on);
 }
 
@@ -639,6 +669,8 @@ void onLongPress() {
     if (lay.cells[demoIdx].on) break;
   }
   demo[demoIdx] = true;
+  demoSinceEp[demoIdx] = nowEp();
+  ringRound[demoIdx] = -1;
   takenEp[demoIdx] = 0;
   beep(80);
 }
@@ -721,6 +753,7 @@ void setup() {
   strip.updateLength(lay.total ? lay.total : 1);
   strip.clear(); strip.show();
   if (coldBoot) useLayout(true);
+  for (int i = 0; i < MAX_CELLS; i++) { ringRound[i] = -1; ringFromMs[i] = 0; demoSinceEp[i] = 0; }
   if (!hasCfg) {
     Serial.println("[0] No setup yet: open the app -> Settings -> Wi-Fi pillbox -> write via USB");
     lcdShow("Need setup", "Use app via USB");
@@ -775,7 +808,8 @@ void maybeSleep(bool timeOk, const tm& t) {
   for (int i = 0; i < lay.n; i++) { if (states[i] == 'A') anyA = true; if (greenNow(i)) anyGreen = true; if (pending[i]) anyPend = true; }
   uint32_t minAwake = coldBoot ? 90000 : wakeByButton ? 20000 : 3000;   // 插電：留時間給 App 用 USB 寫設定；按鈕：讓人看一下螢幕
   if (awake < minAwake || guiding() || anyGreen || netBusy || Serial.available()) return;
-  if (anyA && awake < RING_AWAKE_SEC * 1000UL) return;                 // 這一輪還在提醒
+  if (ringingNow()) return;                                            // 這一輪還在響
+  if (anyA && awake < (RING_SEC + 5) * 1000UL) return;                 // 剛醒來還沒開始響（例如還在算）
   bool needNet = cfgUrl[0] && cfgTok[0];
   bool wifiDead = WiFi.status() != WL_CONNECTED && awake > 30000;     // 連不上 Wi-Fi：別一直耗電等
   if (needNet && !wifiDead && (!syncedThisWake() || anyPend) && awake < 60000) return;   // 還沒跟伺服器對完
@@ -787,7 +821,15 @@ void maybeSleep(bool timeOk, const tm& t) {
   uint32_t next = (lastSyncEp ? lastSyncEp : now) + SLEEP_SYNC_MIN * 60;
   const char* why = "sync with app";
   if (next <= now + 60) next = now + SLEEP_SYNC_MIN * 60;
-  if (anyA && now + REPEAT_MIN * 60 < next) { next = now + REPEAT_MIN * 60; why = "remind again"; }
+  // 沒吃：下一輪提醒（照 App 的提醒間隔），到漏服時間為止
+  for (int i = 0; i < lay.n; i++) {
+    if (states[i] != 'A') continue;
+    uint32_t due = dueEpOf(i, t);
+    if (!due) continue;
+    uint32_t at = due + (uint32_t)(roundOf(i, t) + 1) * repeatSec() + 2;
+    bool beforeMissed = demo[i] || at < due + (uint32_t)srv.grace * 60;
+    if (beforeMissed && at > now && at < next) { next = at; why = "remind again"; }
+  }
   for (int i = 0; i < lay.n; i++) {
     const Cell& c = lay.cells[i];
     if (!c.on || c.wday != t.tm_wday) continue;
@@ -869,7 +911,9 @@ void loop() {
   // 按一下按鈕叫醒、醒來時已經放開：狀態算好後當成短按（該吃的就記吃了）
   if (btnWakeTap && (timeOk || millis() - wakeMs > 3000)) { btnWakeTap = false; onShortPress(); }
 
+  if (timeOk) updateRings(t);
   renderBuzzer();
+  buzzerWarble();
   printStatus(timeOk, t);
   static uint32_t lastLed = 0, lastLcd = 0;
   if (millis() - lastLed > 50)  { lastLed = millis(); renderLeds(); }

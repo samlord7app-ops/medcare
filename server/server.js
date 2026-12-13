@@ -1229,7 +1229,7 @@ function boxState(T) {
   const k = dateKey(now);
   const nm = nowMin(now);
   const wd = now.getDay();
-  const out = { ok: true, ep: Math.floor(now.getTime() / 1000), wd, nm, v: T.box?.v || '', gr: Number(d?.settings?.graceMin || 30), st: '', pt: [], ring: 0, nx: '', nc: '' };
+  const out = { ok: true, ep: Math.floor(now.getTime() / 1000), wd, nm, v: T.box?.v || '', gr: Number(d?.settings?.graceMin || 30), rp: d ? repeatMinOf(d) : 5, st: '', pt: [], ring: 0, nx: '', nc: '' };
   if (!box) return out;
   // 補藥時：App 正在「一包一包放」→ 要放的格子亮藍燈（gb），放好的亮淡綠（gg）
   const g = T.boxGuide;
