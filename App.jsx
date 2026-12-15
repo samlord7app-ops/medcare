@@ -4209,12 +4209,12 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
       const dates = {};
       for (let i = 0; i < o.days; i++) dates[shiftDay(start, i)] = [];
       cells.filter((c) => c.box !== undefined).forEach((c) => { (dates[c.date] = dates[c.date] || []).push(c.box); });
-      const compact = { name: W.tag, power: W.power || 'battery', preset: W.preset, colDefs: W.cols, rows: W.rows, counts: String(W.counts).split(',').map((x) => parseInt(x, 10)), gap: W.gap, off: W.off || [], cols: W.cols.map((c) => ({ c: boxColCode(c), t: toMin(boxColTime(data.settings, c)) })) };
+      const compact = { name: W.tag, power: W.power || 'battery', preset: W.preset, colDefs: W.cols, rows: W.rows, counts: String(W.counts).split(',').map((x) => parseInt(x, 10)), ...(String(W.countsRev || '').trim() ? { countsRev: W.cols.map((_, c, a) => parseInt(String(W.countsRev).split(',')[a.length - 1 - c], 10)) } : {}), gap: W.gap, off: W.off || [], cols: W.cols.map((c) => ({ c: boxColCode(c), t: toMin(boxColTime(data.settings, c)) })) };
       (async () => {
         try {
           const cur = await (await api('/api/box')).json();
           const L = cur.layout;
-          const same = L && L.name === compact.name && L.power === compact.power && JSON.stringify([L.colDefs, L.rows, L.counts, L.gap, L.off]) === JSON.stringify([compact.colDefs, compact.rows, compact.counts, compact.gap, compact.off]);
+          const same = L && L.name === compact.name && L.power === compact.power && JSON.stringify([L.colDefs, L.rows, L.counts, L.countsRev || null, L.gap, L.off]) === JSON.stringify([compact.colDefs, compact.rows, compact.counts, compact.countsRev || null, compact.gap, compact.off]);
           if (!same) await api('/api/box', { method: 'PUT', body: JSON.stringify({ box: compact }) });
           await api('/api/box/fill', { method: 'PUT', body: JSON.stringify({ dates }) });
         } catch (e) {}
@@ -5298,24 +5298,33 @@ const boxColForDose = (cols, dose) => {
 // 照藥單建議欄位：今天的藥有哪幾次服藥，就排哪幾欄（照時間排）
 const suggestBoxCols = (data) => allDoses(data).filter((x) => (x.meds || []).length).map((x) => ({ slot: x.slot, ph: x.count > 1 && x.phase ? x.phase : '' }));
 // 支援任意排數 × 任意每排格數的 S 型（蛇形）燈號：奇數排反過來走，排與排之間跳過 gap 顆（轉彎）
-function boxLedMap({ rows, cols, countsStr, gap, off }) {
+// revStr：第 2、4、6 排（由右往左走）的每格燈數，照「走的順序」填（從最右邊那格開始）；空白＝跟第 1 排一樣
+function boxLedMap({ rows, cols, countsStr, revStr = '', gap, off }) {
   const counts = String(countsStr).split(',').map((s) => parseInt(s.trim(), 10));
-  if (counts.length !== cols.length || counts.some((n) => !Number.isInteger(n) || n < 1 || n > 8)) {
+  const bad = (a) => a.length !== cols.length || a.some((n) => !Number.isInteger(n) || n < 1 || n > 8);
+  if (bad(counts)) {
     return { valid: false, error: `每排 ${cols.length} 格：請輸入 ${cols.length} 個 1～8 的數字，用逗號分開（例如 ${Array(cols.length).fill(1).join(',')}）`, cells: [], total: 0, counts };
   }
+  const revWalk = String(revStr || '').trim() ? String(revStr).split(',').map((s) => parseInt(s.trim(), 10)) : null;
+  if (revWalk && bad(revWalk)) {
+    return { valid: false, error: `由右往左那幾排：也要填 ${cols.length} 個 1～8 的數字（從最右邊那格開始），或留空白＝跟第 1 排一樣`, cells: [], total: 0, counts };
+  }
+  const countsRev = revWalk ? cols.map((_, c) => revWalk[cols.length - 1 - c]) : null;   // 換成「第幾欄」的順序
+  const cnt = (r, c) => (r % 2 === 1 && countsRev ? countsRev[c] : counts[c]);
   let cur = 0;
   const cells = [];
   rows.forEach((w, r) => {
     const order = cols.map((_, i) => (r % 2 === 1 ? cols.length - 1 - i : i));
     order.forEach((c) => {
       const id = r * cols.length + c;
-      cells.push({ id, row: r, wday: w, col: c, first: cur, count: counts[c], leds: Array.from({ length: counts[c] }, (_, i) => cur + i), on: !off.includes(id) });
-      cur += counts[c];
+      const n = cnt(r, c);
+      cells.push({ id, row: r, wday: w, col: c, first: cur, count: n, leds: Array.from({ length: n }, (_, i) => cur + i), on: !off.includes(id) });
+      cur += n;
     });
     if (r < rows.length - 1) cur += gap;
   });
   cells.sort((a, b) => a.id - b.id);
-  return { valid: true, error: '', cells, total: cur, counts };
+  return { valid: true, error: '', cells, total: cur, counts, countsRev };
 }
 // 存在設定裡的藥盒（App 其他地方要用：補藥流程）
 const savedBox = (settings) => {
@@ -5338,6 +5347,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
   const [cols, setCols] = useState(() => (Array.isArray(saved.cols) && saved.cols.length ? saved.cols : (BOX_PRESETS[saved.preset] || BOX_PRESETS['4']).cols));
   const [rows, setRows] = useState(Array.isArray(saved.rows) && saved.rows.length ? saved.rows : [0, 1]);   // 試作預設 2 天（週日、週一），可勾到 7 天
   const [countsStr, setCountsStr] = useState(saved.counts || BOX_PRESETS['4'].counts);
+  const [revStr, setRevStr] = useState(saved.countsRev || '');   // 由右往左那幾排的燈數（空白＝跟第 1 排一樣）
   const [gap, setGap] = useState(saved.gap ?? 2);
   const [off, setOff] = useState(Array.isArray(saved.off) ? saved.off : []);
   const [ssid, setSsid] = useState(saved.ssid || '');
@@ -5357,13 +5367,13 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
   const sugg = useMemo(() => suggestBoxCols(data), [data.meds, data.settings]); // eslint-disable-line
   const colsWithMeds = new Set(allDoses(data).filter((x) => (x.meds || []).length).map((x) => boxColForDose(cols, x)));
   const gapN = Math.max(0, Math.min(20, parseInt(gap, 10) || 0));
-  const map = useMemo(() => boxLedMap({ rows, cols, countsStr, gap: gapN, off }), [rows, cols, countsStr, gapN, off]);
+  const map = useMemo(() => boxLedMap({ rows, cols, countsStr, revStr, gap: gapN, off }), [rows, cols, countsStr, revStr, gapN, off]);
   // 補藥流程裡：排法合格就馬上給補藥流程用（補藥完成時會一起存起來、同步到雲端）
   useEffect(() => {
     if (!onLayout) return;
     const okNow = map.valid && rows.length > 0 && /^[A-Z0-9]{1,6}$/.test(tag) && !cols.some((c, i) => cols.findIndex((x) => colKey(x) === colKey(c)) !== i);
-    onLayout(okNow ? { preset: Object.keys(BOX_PRESETS).find((k) => JSON.stringify(BOX_PRESETS[k].cols) === JSON.stringify(cols)) || 'custom', cols, rows, counts: countsStr, gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } : null);
-  }, [JSON.stringify([cols, rows, countsStr, gapN, off, tag, ssid, power, map.valid])]); // eslint-disable-line
+    onLayout(okNow ? { preset: Object.keys(BOX_PRESETS).find((k) => JSON.stringify(BOX_PRESETS[k].cols) === JSON.stringify(cols)) || 'custom', cols, rows, counts: countsStr, countsRev: revStr.trim(), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } : null);
+  }, [JSON.stringify([cols, rows, countsStr, revStr, gapN, off, tag, ssid, power, map.valid])]); // eslint-disable-line
   const today = dateKey();
   const wdNow = new Date().getDay();
 
@@ -5375,20 +5385,21 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
     setOff([]);
     // 每格燈數跟著欄數：多的補 1、少的刪掉
     setCountsStr((cs) => { const a = String(cs).split(',').map((x) => x.trim()).filter(Boolean); return next.map((_, i) => a[i] || '1').join(','); });
+    setRevStr('');
   };
-  const pickPreset = (k) => { setCols(BOX_PRESETS[k].cols); setCountsStr(BOX_PRESETS[k].counts); setOff([]); };
+  const pickPreset = (k) => { setCols(BOX_PRESETS[k].cols); setCountsStr(BOX_PRESETS[k].counts); setRevStr(''); setOff([]); };
   const setCol = (i, key) => { const c = BOX_COL_OPTS.find((x) => colKey(x) === key); if (c) setCols((cs) => cs.map((x, j) => (j === i ? c : x))); };
   const toggleDay = (w) => { setOff([]); setRows((prev) => (prev.includes(w) ? prev.filter((x) => x !== w) : [...prev, w].sort((a, b) => a - b))); };
   const toggleCell = (id) => setOff((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   // 給藥盒的精簡配置（伺服器也存這一份）
   const boxCompact = () => ({
-    name: tag, power, preset, colDefs: cols, rows, counts: map.counts, gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id),
+    name: tag, power, preset, colDefs: cols, rows, counts: map.counts, ...(map.countsRev ? { countsRev: map.countsRev } : {}), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id),
     cells: map.cells.map((c) => [c.wday, c.col, c.on ? 1 : 0, c.first, c.count]), total: map.total,
     cols: cols.map((c) => ({ c: boxColCode(c), t: toMin(boxColTime(data.settings, c)) })),
   });
   const ready = map.valid && rows.length > 0 && tagOk && !dupCol;
-  const remember = () => update((d) => ({ ...d, settings: { ...d.settings, espBox: { preset, cols, rows, counts: countsStr, gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } } }));
+  const remember = () => update((d) => ({ ...d, settings: { ...d.settings, espBox: { preset, cols, rows, counts: countsStr, countsRev: revStr.trim(), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } } }));
 
   const saveCloud = async (newToken = false) => {
     if (!ready) return null;
@@ -5412,7 +5423,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
     version: new Date().toISOString(),
     wifi: { ssid: ssid.trim(), password: pwd },
     server: serverMode ? { url: window.location.origin, token: token || '' } : { url: '', token: '' },
-    layout: { preset, preset_name: BOX_PRESETS[preset]?.name || '自訂', columns: cols.map(colLongLabel), rows: rows.length, cols: cols.length, days: rows.map((w) => BOX_DAYS[w]), per_row_counts: map.counts, gap_leds: gapN, total_leds: map.total },
+    layout: { preset, preset_name: BOX_PRESETS[preset]?.name || '自訂', columns: cols.map(colLongLabel), rows: rows.length, cols: cols.length, days: rows.map((w) => BOX_DAYS[w]), per_row_counts: map.counts, ...(map.countsRev ? { reverse_row_counts_walk_order: revStr.split(',').map((x) => parseInt(x, 10)) } : {}), gap_leds: gapN, total_leds: map.total },
     box: boxCompact(),
     slots: map.cells.map((c) => {
       const col = cols[c.col];
@@ -5575,6 +5586,10 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
           </label>
           <label className="block"><span className="text-sm font-bold text-gray-700">3. 每格燈數（從第一格起，填 {cols.length} 個數字）*</span>
             <input value={countsStr} onChange={(e) => setCountsStr(e.target.value)} placeholder={cols.map(() => 1).join(',')} className={`${inp} font-mono`} />
+          </label>
+          <label className="block"><span className="text-sm font-bold text-gray-700">3b. 第 2、4、6 排（由右往左）每格燈數（選填）</span>
+            <input value={revStr} onChange={(e) => setRevStr(e.target.value)} placeholder="空白＝跟上面一樣" className={`${inp} font-mono`} />
+            <span className="text-xs text-gray-500">照燈條走的順序填，從最右邊那一格開始（例如 {[...cols].reverse().map(colLabel).join('→')}）</span>
           </label>
           <label className="block"><span className="text-sm font-bold text-gray-700">4. 每排中間轉彎的空格燈數 *</span>
             <input type="number" min="0" max="20" value={gap} onChange={(e) => setGap(e.target.value)} className={`${inp} font-mono`} />
