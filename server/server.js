@@ -1285,7 +1285,7 @@ function demoPress(T) {
   demoFrame(T);
   if (!T.boxDemo) return 0;
   if (D.step === 'A' && !D.took1) { D.took1 = Date.now(); return 1; }
-  if (D.step === 'B' && !D.took2) { D.took2 = Date.now(); return 1; }
+  // B（再提醒）是示範「忘記吃」：這一步按了不算，一定會走到紅燈和漏服通知
   return 0;
 }
 function demoAct(T, act) {

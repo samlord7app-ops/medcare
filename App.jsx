@@ -5769,7 +5769,7 @@ const DEMO_STEPS_INFO = [
   ['R', '燈號巡禮', '一條燈條照 S 型走過每一格'],
   ['G', '補藥引導', '要放藥的格子亮藍燈，放好變綠'],
   ['A', '時間到提醒', '黃燈閃、響 15 秒：按藥盒按鈕或手機「我吃了」'],
-  ['B', '再提醒', '這次故意不吃：20 秒後再響一次'],
+  ['B', '再提醒', '這次示範忘記吃（按了也不算）：20 秒後再響一次'],
   ['M', '漏服通知', '變紅燈，這台電腦跳出漏服通知'],
   ['E', '示範結束', '藥盒回到真的狀態'],
 ];
@@ -5862,7 +5862,8 @@ const DemoElderScreen = ({ onClose }) => {
               <div className="text-4xl font-black text-gray-900 mt-1">{med}　1 顆</div>
               {cell && <div className="text-lg text-gray-500 mt-1">藥盒：{BOX_DAYS[cell[0]]} {col ? colLabel(col) : ''} 那一格（黃燈）</div>}
             </div>
-            <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
+            {f.step === 'A' ? <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
+              : <div className="w-full max-w-md rounded-3xl bg-gray-100 py-4 text-xl font-bold text-gray-600">這一次示範「忘記吃」<br />先不要按，等一下會變紅燈</div>}
           </>
         )}
         {on && s === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">吃了，謝謝！</div><div className="text-lg text-gray-500">藥盒也變綠燈了</div></>}
@@ -5983,6 +5984,7 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
                   <button type="button" disabled={!!busy} onClick={() => act('press')} className="mt-1 text-xs underline text-amber-700">藥盒按鈕壞了？用電腦代按</button>
                 </div>
               )}
+              {f.step === 'B' && <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3 text-center text-lg font-black text-amber-800">🙅 這一步示範「忘記吃」：先不要按按鈕，約 1 分鐘後變紅燈、跳漏服通知</div>}
               {f.step === 'A' && !!f.took1 && <div className="rounded-xl bg-green-50 border-2 border-green-300 p-3 text-center text-lg font-black text-green-800">✅ 收到「吃了」：藥盒、手機同時變綠</div>}
               {missedShown && 'ME'.includes(f.step) && <div className="rounded-xl bg-red-600 p-4 text-center text-white"><div className="text-xl font-black">⚠ 漏服提醒（示範）</div><div className="text-sm">「{DEMO_MEDS[1]}」超過時間還沒吃，家屬馬上知道</div></div>}
               {f.paused ? <div className="text-center text-sm font-bold text-gray-500">⏸ 暫停中</div> : null}

@@ -761,7 +761,7 @@ void onShortPress() {
   if (demoOn()) {                                      // 上課示範：只告訴伺服器「示範按了」，不記到真的服藥紀錄
     bool anyA = false;
     for (int i = 0; i < lay.n; i++) if (states[i] == 'A') anyA = true;
-    if (anyA) { demoPress = true; demoPressMs = millis(); beep(150); }
+    if (anyA && srv.ds == 'A') { demoPress = true; demoPressMs = millis(); beep(150); }   // 再提醒那一步（示範忘記吃）按了不算
     return;
   }
   bool any = false;
