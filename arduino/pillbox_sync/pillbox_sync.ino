@@ -18,7 +18,10 @@
 //    短按按鈕：吃了 → 綠燈 10 秒，App 記錄「吃了（實體按鈕）」
 //    在 App／通知按「我吃了」→ 藥盒也會停
 //    超過 App 設定的漏服時間（預設 30 分）沒吃 → 紅燈
-//    長按 3 秒：示範模式（下一格直接變成「該吃了」，不會記到 App）
+//    上課示範：在 App「設定 → 上課示範模式」按一鍵自動播放，藥盒照 App 跑一輪（燈號巡禮→補藥藍燈→
+//              黃燈響→按按鈕變綠→再提醒→紅燈漏服），全部是假的示範，不會記到真的服藥紀錄
+//    長按 3 秒：離線示範（沒網路也能用：先跑一次燈號巡禮，下一格變成「該吃了」、響，
+//              按按鈕變綠；1 分鐘沒按變紅燈。不會記到 App）
 //    長按 8 秒：換 Wi-Fi（例如到學校）：藥盒開一個 Wi-Fi「Pillbox-短名」，手機連上去填新的 Wi-Fi 和密碼
 //              （密碼只存在藥盒裡，不會上傳）；插電開機 45 秒還連不上 Wi-Fi，也會自動打開這個設定
 //    連不上伺服器時：照上次拿到的時間自己提醒，按下去的會等連上後補送
@@ -38,7 +41,7 @@
 #include <driver/rtc_io.h>
 #include <driver/gpio.h>
 
-#define FW_VERSION "7"
+#define FW_VERSION "8"
 
 // ---------- 1. 腳位（和試作版一樣） ----------
 #define LED_PIN     26          // 你的板子 IO16 不能用，燈條改接 IO26（跟你的 v2 一樣）
@@ -63,6 +66,9 @@ const uint32_t REPEAT_MIN     = 5;      // 沒吃：幾分鐘後再響一輪（A
 const uint32_t SYNC_MS          = 10000; // 平常每 10 秒問一次伺服器
 const uint32_t SYNC_GUIDE_MS    = 2000;  // 家屬正在補藥（藍燈帶路）時每 2 秒問一次
 const uint32_t SYNC_FAST_MS     = 5000;  // 有格子該吃時每 5 秒問一次（App 按了吃了，藥盒很快就停）
+const uint32_t SYNC_DEMO_MS     = 1000;  // 上課示範時每 1 秒問一次（按了馬上看得到）
+const uint32_t DEMO_REPEAT_SEC  = 20;    // 離線示範：20 秒再響一次
+const uint32_t DEMO_MISS_SEC    = 60;    // 離線示範：1 分鐘沒按變紅燈
 const uint32_t ONLINE_MS        = 90000; // 超過 90 秒沒拿到伺服器資料 → 改用自己的時間表
 
 // ---------- 以下不用改 ----------
@@ -101,6 +107,8 @@ struct SrvState {                 // 伺服器最後一次回覆（存在 RTC �
   int16_t  rp;                    // App 的「提醒間隔」（分鐘）
   int16_t  ct[MAX_COLS];          // 每一欄今天最早可能的吃藥時間（分鐘）：睡覺時照這個醒來看一下
   uint8_t  nct;
+  bool     demo;                  // 上課示範中（App 按了「一鍵自動播放」）
+  char     ds;                    // 示範到哪一步：W 等藥盒 R 燈號巡禮 G 補藥 A/B 吃藥 M 漏服 E 結束
 };
 
 // =============================================================
@@ -224,7 +232,8 @@ uint32_t activeSince[MAX_CELLS];  // 開始「該吃了」的時間（millis）
 uint32_t demoSinceEp[MAX_CELLS];  // 示範：開始的時間（epoch 秒）
 int32_t  ringRound[MAX_CELLS];    // 這一格現在響到第幾輪（-1＝還沒響）
 uint32_t ringFromMs[MAX_CELLS];   // 這一輪開始響的時間（millis）
-bool     demo[MAX_CELLS];         // 示範模式
+bool     demo[MAX_CELLS];         // 離線示範（長按 3 秒）
+uint32_t demoTakenEp[MAX_CELLS];  // 離線示範按了「吃了」的時間（跟真的紀錄分開，不會讓真的那一格看起來吃過）
 RTC_DATA_ATTR bool pending[MAX_CELLS];      // 還沒送到伺服器的「吃了」（睡醒後補送）
 RTC_DATA_ATTR int  lastYday;
 uint32_t wakeMs = 0;              // 這次醒來的時間
@@ -235,6 +244,9 @@ bool     btnWakeTap = false;      // 按按鈕叫醒，已經放開（當成短�
 uint32_t nowEp() { return (uint32_t)time(nullptr); }
 bool     greenNow(int i) { return takenEp[i] && nowEp() - takenEp[i] < 10; }   // 剛按吃了：綠燈 10 秒
 int      demoIdx = -1;
+volatile bool demoPress = false;  // 上課示範時按了按鈕：送給伺服器（只算示範，不記到真的紀錄）
+uint32_t demoPressMs = 0;         // 示範時按下的時間（伺服器回覆前先讓燈變綠、停止響）
+bool     tourDone = false;        // 離線示範：開機後第一次先跑燈號巡禮
 uint32_t beepUntil = 0;
 volatile bool netBusy = false;
 volatile int  lastHttp = 0;       // 最後一次連伺服器的結果（200＝正常）
@@ -398,6 +410,8 @@ void applySync(const String& body) {
   for (; i < MAX_CELLS; i++) srv.pt[i] = NONE_MIN;
   srv.ring = jNum(jGet(j, "ring"), 0) != 0;
   srv.guide = jNum(jGet(j, "gd"), 0) != 0;
+  srv.demo = jNum(jGet(j, "dm"), 0) != 0;
+  { char ds[4] = ""; jStr(jGet(j, "ds"), ds, sizeof(ds)); srv.ds = ds[0]; }
   for (int k = 0; k < MAX_CELLS; k++) { srv.gBlue[k] = false; srv.gDone[k] = false; }
   for (const char* p = jArr(jGet(j, "gb")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gBlue[id] = true; }
   for (const char* p = jArr(jGet(j, "gg")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gDone[id] = true; }
@@ -444,6 +458,15 @@ void netTask(void*) {
     for (int i = 0; i < lay.n; i++) if (activeSince[i]) anyA = true;
     xSemaphoreGive(mtx);
     String out;
+    if (demoPress) {                                   // 上課示範時按的：告訴伺服器（不會記到真的服藥紀錄）
+      netBusy = true;
+      int code = httpCall("/api/dev/press", "{\"demo\":1}", out);
+      netBusy = false;
+      lastHttp = code;
+      if (code == 200) { demoPress = false; applySync(out); lastSync = millis(); Serial.println("[demo] press sent"); }
+      else { Serial.printf("[demo] press failed (%d)\n", code); retryAt = millis() + 2000; }
+      continue;
+    }
     if (cells.length()) {
       netBusy = true;
       int code = httpCall("/api/dev/press", "{\"cells\":[" + cells + "]}", out);
@@ -459,7 +482,7 @@ void netTask(void*) {
       } else { Serial.printf("[net] press failed (%d), retry later\n", code); retryAt = millis() + 15000; }
       continue;
     }
-    if (lastSync && millis() - lastSync < (srv.guide ? SYNC_GUIDE_MS : anyA ? SYNC_FAST_MS : SYNC_MS)) continue;
+    if (lastSync && millis() - lastSync < (srv.demo ? SYNC_DEMO_MS : srv.guide ? SYNC_GUIDE_MS : anyA ? SYNC_FAST_MS : SYNC_MS)) continue;
     netBusy = true;
     int code = httpCall("/api/dev/sync", "", out);
     netBusy = false;
@@ -467,7 +490,7 @@ void netTask(void*) {
     if (code == 200) { applySync(out); lastSync = millis(); }
     else {
       Serial.printf("[net] sync failed (%d)%s\n", code, code == 401 ? " -> token wrong, write setup again from the app" : "");
-      retryAt = millis() + (code == 401 ? 60000 : 15000);
+      retryAt = millis() + (code == 401 ? 60000 : srv.demo ? 2000 : 15000);
       lastSync = millis();
     }
   }
@@ -480,15 +503,30 @@ void netTask(void*) {
 bool online() { return srvAtMs && millis() - srvAtMs < ONLINE_MS; }
 // 補藥帶路模式：伺服器 20 秒內有說「正在補藥」才算（App 關掉、斷線就自動回到平常）
 bool guiding() { return srv.guide && srvAtMs && millis() - srvAtMs < 20000; }
+// 上課示範：伺服器 8 秒內有說「正在示範」才算（App 結束示範、斷線就自動回到真的狀態）
+bool demoOn() { return srv.demo && srvAtMs && millis() - srvAtMs < 8000; }
+bool demoJustPressed() { return demoPressMs && millis() - demoPressMs < 4000; }
 bool syncedThisWake();
 bool srvToday(const tm& t) { return srv.ok && srv.yday == t.tm_yday && srv.wd == t.tm_wday; }
 
 char cellState(int i, const tm& t, bool timeOk) {
   const Cell& c = lay.cells[i];
-  if (demo[i]) return greenNow(i) ? 'T' : 'A';
+  if (demoOn()) {                                      // 上課示範：照伺服器的示範畫面（不管是哪一天的格子）
+    char s = i < (int)strlen(srv.st) ? srv.st[i] : 'E';
+    if (s == 'A' && demoJustPressed()) s = 'T';        // 剛按：伺服器回覆前先變綠
+    return s;
+  }
+  if (demo[i]) {                                       // 離線示範：按了綠 10 秒；1 分鐘沒按紅燈 30 秒；之後回到真的狀態
+    uint32_t n = nowEp();
+    if (demoTakenEp[i] && n - demoTakenEp[i] < 10) return 'T';
+    if (!demoTakenEp[i] && n - demoSinceEp[i] < DEMO_MISS_SEC) return 'A';
+    if (!demoTakenEp[i] && n - demoSinceEp[i] < DEMO_MISS_SEC + 30) return 'M';
+    demo[i] = false; demoTakenEp[i] = 0;
+  }
   if (!c.on || !timeOk || c.wday != t.tm_wday) return 'E';
   char base;
-  if (online() && srvToday(t) && i < (int)strlen(srv.st)) {
+  // 最後拿到的是示範畫面（示範中斷線）→ 不用它，照自己的時間表
+  if (online() && srvToday(t) && !srv.demo && i < (int)strlen(srv.st)) {
     base = srv.st[i];
   } else {
     // 連不上伺服器（或剛睡醒還沒對）：今天拿到過時間就照伺服器給的；沒有就照每欄的時間
@@ -496,7 +534,7 @@ char cellState(int i, const tm& t, bool timeOk) {
     if (tm_ < 0) return 'E';
     int nowMin = t.tm_hour * 60 + t.tm_min;
     base = nowMin < tm_ ? 'W' : nowMin < tm_ + srv.grace ? 'A' : 'M';
-    if (srvToday(t) && i < (int)strlen(srv.st) && (srv.st[i] == 'T' || srv.st[i] == 'M')) base = srv.st[i];
+    if (srvToday(t) && !srv.demo && i < (int)strlen(srv.st) && (srv.st[i] == 'T' || srv.st[i] == 'M')) base = srv.st[i];
   }
   if (takenEp[i] && base != 'E') return 'T';
   return base;
@@ -556,10 +594,32 @@ void buzzerWarble() {
 
 char states[MAX_CELLS];
 
+// 燈號巡禮的一個畫面：照燈條順序（第幾顆燈）一格一格亮過去，後面拖兩格淡的
+void tourFrame(uint32_t now) {
+  if (!lay.n) return;
+  int k = (now / 180) % lay.n;                         // 現在跑到燈條上第 k 格
+  for (int back = 2; back >= 0; back--) {
+    int want = (k - back + lay.n) % lay.n;
+    // 找燈條上排第 want 的格子（照 first 由小到大）
+    for (int i = 0; i < lay.n; i++) {
+      int rank = 0;
+      for (int j = 0; j < lay.n; j++) if (lay.cells[j].first < lay.cells[i].first) rank++;
+      if (rank != want) continue;
+      uint8_t lv = back == 0 ? 255 : back == 1 ? 70 : 20;
+      setCell(i, strip.Color(0, lv, lv));
+    }
+  }
+}
+
 void renderLeds() {
   uint32_t now = millis();
   bool blinkOn = (now / 500) % 2;
   strip.clear();
+  if (demoOn() && (srv.ds == 'R' || srv.ds == 'W')) {  // 示範：燈號巡禮（照燈條的順序一格一格跑；W＝剛開始，先全暗）
+    if (srv.ds == 'R') tourFrame(now);
+    strip.show();
+    return;
+  }
   if (guiding()) {                                     // 補藥：要放的格子藍燈閃、放好的淡綠
     for (int i = 0; i < lay.n; i++) {
       if (srv.gBlue[i]) setCell(i, blinkOn ? strip.Color(0, 80, 255) : strip.Color(0, 20, 70));
@@ -572,7 +632,7 @@ void renderLeds() {
     uint32_t c = 0;
     char s = states[i];
     if (s == 'A' && blinkOn)                                   c = strip.Color(255, 140, 0); // 黃燈閃：該吃了
-    else if (s == 'T' && greenNow(i)) c = strip.Color(0, 255, 0);  // 綠燈 10 秒：吃了
+    else if (s == 'T' && (greenNow(i) || demoOn() || demo[i])) c = strip.Color(0, 255, 0);  // 綠燈 10 秒：吃了（示範時一直亮）
     else if (s == 'M')                                         c = strip.Color(120, 0, 0);   // 紅燈：漏服
     if (c) setCell(i, c);
   }
@@ -581,6 +641,7 @@ void renderLeds() {
 
 // 提醒間隔（分鐘）：照 App 的設定，最少 2 分鐘
 uint32_t repeatSec() { int r = srv.rp > 0 ? srv.rp : REPEAT_MIN; return (uint32_t)max(2, r) * 60; }
+uint32_t repeatSecOf(int i) { return demo[i] ? DEMO_REPEAT_SEC : repeatSec(); }   // 離線示範：20 秒再響
 // 這一格今天的吃藥時間（epoch 秒；示範用按下的時間）；0＝不知道
 uint32_t dueEpOf(int i, const tm& t) {
   if (demo[i]) return demoSinceEp[i];
@@ -593,7 +654,7 @@ uint32_t dueEpOf(int i, const tm& t) {
 int32_t roundOf(int i, const tm& t) {
   uint32_t due = dueEpOf(i, t), now = nowEp();
   if (!due || now < due) return 0;
-  return (int32_t)((now - due) / repeatSec());
+  return (int32_t)((now - due) / repeatSecOf(i));
 }
 // 更新每一格「這一輪從什麼時候開始響」：進入新的一輪（或剛醒來）就從現在起響 RING_SEC 秒
 void updateRings(const tm& t) {
@@ -604,10 +665,11 @@ void updateRings(const tm& t) {
   }
 }
 bool ringingNow() {
+  if (demoOn()) return srv.ring && !demoJustPressed() && millis() - srvAtMs < 5000;   // 示範：照伺服器（響 15 秒、停一下、再響）
   for (int i = 0; i < lay.n; i++) {
     if (states[i] != 'A' || ringRound[i] < 0) continue;
     // 在 App 按了「等一下（延後）」→ 只亮燈不響；示範和離線時照響
-    if (!(demo[i] || !online() || srv.ring)) continue;
+    if (!(demo[i] || !online() || srv.demo || srv.ring)) continue;
     if (millis() - ringFromMs[i] < RING_SEC * 1000UL) return true;
   }
   return false;
@@ -631,6 +693,21 @@ void renderLcd(bool timeOk, const tm& t) {
     snprintf(l1, sizeof(l1), "WiFi setup");
     if ((millis() / 2500) % 2) snprintf(l2, sizeof(l2), "%s", apName);
     else snprintf(l2, sizeof(l2), "PW %s", apPass);
+    lcdShow(l1, l2);
+    return;
+  }
+  if (demoOn() && srv.ds != 'G') {                     // 上課示範：第 1 行 DEMO 星期 時間
+    if (timeOk) snprintf(l1, sizeof(l1), "DEMO %s %02d:%02d", DAY_NAME[t.tm_wday], t.tm_hour, t.tm_min);
+    else snprintf(l1, sizeof(l1), "DEMO %s", nm);
+    int a = -1, tk = -1, ms = -1;
+    for (int i = 0; i < lay.n; i++) { if (states[i] == 'A' && a < 0) a = i; if (states[i] == 'M' && ms < 0) ms = i; if (states[i] == 'T') tk = i; }
+    if (srv.ds == 'W') snprintf(l2, sizeof(l2), "Demo starting..");
+    else if (srv.ds == 'R') snprintf(l2, sizeof(l2), "LED map tour");
+    else if (srv.ds == 'E') snprintf(l2, sizeof(l2), "Demo finished");
+    else if (a >= 0) snprintf(l2, sizeof(l2), "TAKE! %s", colName(lay.cells[a].col));
+    else if (ms >= 0) snprintf(l2, sizeof(l2), "MISSED! %s", colName(lay.cells[ms].col));
+    else if (tk >= 0) snprintf(l2, sizeof(l2), "Taken. Thanks!");
+    else snprintf(l2, sizeof(l2), "Demo");
     lcdShow(l1, l2);
     return;
   }
@@ -681,12 +758,18 @@ void renderLcd(bool timeOk, const tm& t) {
 // =============================================================
 void onShortPress() {
   Serial.println("[button] short press");
+  if (demoOn()) {                                      // 上課示範：只告訴伺服器「示範按了」，不記到真的服藥紀錄
+    bool anyA = false;
+    for (int i = 0; i < lay.n; i++) if (states[i] == 'A') anyA = true;
+    if (anyA) { demoPress = true; demoPressMs = millis(); beep(150); }
+    return;
+  }
   bool any = false;
   xSemaphoreTake(mtx, portMAX_DELAY);
   for (int i = 0; i < lay.n; i++) {
     if (states[i] != 'A') continue;
-    takenEp[i] = nowEp();
-    if (demo[i]) demo[i] = false; else pending[i] = true;   // 示範的不送 App
+    if (demo[i]) demoTakenEp[i] = nowEp();             // 離線示範：不送 App、不記成真的吃了
+    else { takenEp[i] = nowEp(); pending[i] = true; }
     states[i] = 'T';
     any = true;
   }
@@ -695,15 +778,21 @@ void onShortPress() {
 }
 void onLongPress() {
   Serial.println("[button] long press -> demo next cell");
-  if (!lay.n) return;
+  if (!lay.n || demoOn()) return;                      // App 正在示範：不用離線示範
+  if (!tourDone) {                                     // 第一次：先跑一圈燈號巡禮（約 n × 0.18 秒）
+    tourDone = true;
+    buzzer(false);
+    for (uint32_t t0 = millis(); millis() - t0 < (uint32_t)lay.n * 180 + 200; ) { strip.clear(); tourFrame(millis() - t0); strip.show(); pollSerial(); delay(30); }
+    strip.clear(); strip.show();
+  }
   for (int k = 0; k < lay.n; k++) {          // 下一個開著的格子
     demoIdx = (demoIdx + 1) % lay.n;
     if (lay.cells[demoIdx].on) break;
   }
   demo[demoIdx] = true;
   demoSinceEp[demoIdx] = nowEp();
+  demoTakenEp[demoIdx] = 0;
   ringRound[demoIdx] = -1;
-  takenEp[demoIdx] = 0;
   beep(80);
 }
 // =============================================================
@@ -839,7 +928,7 @@ void useLayout(bool cellsChanged) {
   strip.show();
   strip.updateLength(lay.total ? lay.total : 1);
   if (!cellsChanged) return;
-  for (int i = 0; i < MAX_CELLS; i++) { takenEp[i] = 0; activeSince[i] = 0; demo[i] = false; states[i] = 'E'; }
+  for (int i = 0; i < MAX_CELLS; i++) { takenEp[i] = 0; activeSince[i] = 0; demo[i] = false; demoTakenEp[i] = 0; states[i] = 'E'; }
 }
 
 // 燈條、螢幕的電：有接 MOS 開關模組時，醒著才通電（睡覺時燈條、螢幕完全不耗電）
@@ -933,7 +1022,7 @@ void goSleep(uint32_t sec, const char* why) {
 }
 // 電池模式：現在可以睡了嗎？可以的話睡多久
 void maybeSleep(bool timeOk, const tm& t) {
-  if (!lay.battery || !hasCfg || portalOn) return;   // 正在設定 Wi-Fi：不睡
+  if (!lay.battery || !hasCfg || portalOn || demoOn()) return;   // 正在設定 Wi-Fi、上課示範：不睡
   uint32_t awake = millis() - wakeMs;
   bool anyA = false, anyGreen = false, anyPend = false;
   for (int i = 0; i < lay.n; i++) { if (states[i] == 'A') anyA = true; if (greenNow(i)) anyGreen = true; if (pending[i]) anyPend = true; }
@@ -990,6 +1079,7 @@ void printStatus(bool timeOk, const tm& t) {
   else        Serial.print("[time] not synced yet  ");
   Serial.print("cells: ");
   for (int i = 0; i < lay.n; i++) Serial.print(states[i]);
+  if (demoOn()) Serial.printf("  DEMO step=%c", srv.ds ? srv.ds : '?');
   Serial.printf("  server=%s(%d) wifi=%s button=%s\n", online() ? "online" : "offline", lastHttp,
                 WiFi.status() == WL_CONNECTED ? "ok" : "no", digitalRead(BUTTON_PIN) == LOW ? "PRESSED" : "up");
 }

@@ -682,6 +682,8 @@ const IS_IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navi
 const IS_STANDALONE = typeof window !== 'undefined' && (window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
 
 // 上傳格式：完整資料整包加密放在 enc，另外只留排程需要的欄位（伺服器看得懂、也會改的部分）
+// 舊版「Arduino＋電腦（Processing）」藥盒：設定畫面已拿掉，改用 Wi-Fi 智慧藥盒（ESP32）；這裡關掉，避免以前打開過的手機還去連
+const HW_LEGACY = false;
 const PLAIN_SETTINGS = ['slots', 'graceMin', 'repeatMin', 'snoozeMin', 'preMin', 'postMin', 'refillAlertDays', 'pillbox', 'hwEnabled', 'ringSec'];
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
 const toWire = async (d, e2e) => {
@@ -1751,7 +1753,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
   }, [markTaken]); // eslint-disable-line
   // 藥盒接在電腦上（Processing 開在 localhost），所以只有「接藥盒的那台電腦」上的長輩版會去連；長輩的手機不會
   const hwHere = isHardwareHost();
-  const hw = useHardware(started && data.settings.hwEnabled && hwHere, data.settings.hwUrl, onHwMessage);
+  const hw = useHardware(started && HW_LEGACY && data.settings.hwEnabled && hwHere, data.settings.hwUrl, onHwMessage);
   hwRef.current = hw.send;
 
   // ---- 補藥：藥盒補藥燈同步；單機模式由這裡通知家屬（伺服器模式由伺服器通知）----
@@ -2009,8 +2011,8 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
             {self
               ? <button onClick={onOpenFamily} className="px-4 py-3 bg-blue-50 rounded-2xl text-blue-700 font-black text-lg flex items-center gap-2" aria-label="管理我的藥"><SettingsIcon className="w-6 h-6" />管理</button>
               : <button onClick={onOpenFamily} className="p-3 bg-gray-100 rounded-2xl text-gray-500" aria-label="家屬設定"><LockIcon className="w-7 h-7" /></button>}
-            {data.settings.hwEnabled && hwHere && <span className="flex items-center gap-1.5 text-sm font-bold text-gray-500"><span className={`w-3 h-3 rounded-full ${HW_COLOR[hw.status]}`} />藥盒{HW_LABEL[hw.status]}</span>}
-            {data.settings.hwEnabled && hwHere && !boxSound && <span className="text-sm font-black text-red-600">藥盒蜂鳴器關</span>}
+            {HW_LEGACY && data.settings.hwEnabled && hwHere && <span className="flex items-center gap-1.5 text-sm font-bold text-gray-500"><span className={`w-3 h-3 rounded-full ${HW_COLOR[hw.status]}`} />藥盒{HW_LABEL[hw.status]}</span>}
+            {HW_LEGACY && data.settings.hwEnabled && hwHere && !boxSound && <span className="text-sm font-black text-red-600">藥盒蜂鳴器關</span>}
           </div>
         </div>
         {serverMode && getProfiles().length > 1 && (
@@ -5760,6 +5762,254 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
   );
 };
 
+// ---------- 上課示範模式 ----------
+// 藥盒照雲端的「示範畫面」跑一輪；全部是假的藥單，不會寫到真的服藥紀錄、不會發推播，也不會影響其他家人
+const DEMO_STEPS_INFO = [
+  ['W', '藥盒接上示範', '等藥盒來拿示範畫面（插電的藥盒 10 秒內）'],
+  ['R', '燈號巡禮', '一條燈條照 S 型走過每一格'],
+  ['G', '補藥引導', '要放藥的格子亮藍燈，放好變綠'],
+  ['A', '時間到提醒', '黃燈閃、響 15 秒：按藥盒按鈕或手機「我吃了」'],
+  ['B', '再提醒', '這次故意不吃：20 秒後再響一次'],
+  ['M', '漏服通知', '變紅燈，這台電腦跳出漏服通知'],
+  ['E', '示範結束', '藥盒回到真的狀態'],
+];
+const DEMO_MEDS = ['維他命 C', '鈣片'];
+const demoNotify = async (title, body) => {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+    const reg = await navigator.serviceWorker?.getRegistration?.();
+    if (reg) await reg.showNotification(title, { body, tag: 'medcare-demo', renotify: true, requireInteraction: true });
+    else new Notification(title, { body, tag: 'medcare-demo' });
+    return true;
+  } catch (e) { return false; }
+};
+// 藥盒格子圖（示範用）：照實際藥盒排；hi＝亮著的格子 → 顏色
+const DemoBoxGrid = ({ layout, front, color, label }) => {
+  const cols = layout.colDefs || [];
+  const nc = cols.length || 1;
+  const rowsIdx = layout.rows.map((_, r) => r);
+  const order = front ? [...rowsIdx].reverse() : rowsIdx;
+  return (
+    <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${nc}, minmax(0, 1fr))` }}>
+      {order.flatMap((r) => cols.map((c, ci) => {
+        const id = r * nc + ci;
+        const cell = layout.cells[id];
+        if (!cell) return null;
+        const cl = color(id);
+        return (
+          <div key={id} className={`rounded-md border px-0.5 py-1 text-center text-xs leading-tight ${cl || (cell[2] ? 'bg-white border-slate-300 text-slate-500' : 'bg-gray-100 border-gray-200 text-gray-300')}`}>
+            <div className="font-bold">{BOX_DAYS[cell[0]].slice(1)}{colLabel(c)}</div>
+            {label?.(id) && <div className="font-black">{label(id)}</div>}
+          </div>
+        );
+      }))}
+    </div>
+  );
+};
+const demoCellColor = (s) => ({ A: 'bg-amber-400 border-amber-500 text-white animate-pulse', T: 'bg-green-500 border-green-600 text-white', M: 'bg-red-500 border-red-600 text-white' }[s] || '');
+
+// 手機：長輩大字示範畫面（全螢幕）
+const DemoElderScreen = ({ onClose }) => {
+  const [f, setF] = useState(null);
+  const [layout, setLayout] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const audio = useRef(null);
+  useEffect(() => {
+    try { audio.current = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}   // 打開這個畫面時按的那一下：手機才允許出聲
+    api('/api/box').then((r) => r.json()).then((j) => setLayout(j.layout || null)).catch(() => {});
+    let alive = true;
+    const tick = () => api('/api/box/demo').then((r) => r.json()).then((j) => { if (alive) setF(j); }).catch(() => {});
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => { alive = false; clearInterval(t); try { audio.current?.close(); } catch (e) {} };
+  }, []);
+  // 響的時候：手機也嗶嗶叫、震動
+  useEffect(() => {
+    if (!f?.ring) return;
+    const beep = () => {
+      try { navigator.vibrate?.(300); } catch (e) {}
+      const ac = audio.current;
+      if (!ac) return;
+      try { ac.resume?.(); const o = ac.createOscillator(); const g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.2; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.35); } catch (e) {}
+    };
+    beep();
+    const t = setInterval(beep, 900);
+    return () => clearInterval(t);
+  }, [f?.ring]);
+  const press = async () => { setBusy(true); try { setF(await (await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: 'press' }) })).json()); } catch (e) {} setBusy(false); };
+  const on = f?.on;
+  const st = f?.st || '';
+  const dose = f && (f.step === 'A' ? f.c1 : 'BM'.includes(f.step) ? f.c2 : null);
+  const s = dose != null ? st[dose] : '';
+  const cell = layout && dose != null ? layout.cells[dose] : null;
+  const col = cell ? (layout.colDefs || [])[cell[1]] : null;
+  const med = f?.step === 'A' ? DEMO_MEDS[0] : DEMO_MEDS[1];
+  return (
+    <div className="fixed inset-0 z-50 bg-white flex flex-col">
+      <div className="flex items-center justify-between px-4 py-2 bg-slate-100 text-sm text-slate-600">
+        <span>上課示範畫面（假的藥單，不會記錄）</span>
+        <button type="button" onClick={onClose} className="p-1" aria-label="關閉"><XIcon className="w-6 h-6" /></button>
+      </div>
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-6">
+        {!on && <><div className="text-3xl font-black text-gray-800">等電腦按「一鍵自動播放」</div><div className="text-lg text-gray-500">開始示範後，時間到會在這裡提醒</div></>}
+        {on && 'WRG'.includes(f.step) && <><div className="text-6xl">{f.step === 'G' ? '💊' : '💡'}</div><div className="text-3xl font-black text-gray-800">{f.step === 'G' ? '家人正在幫忙補藥' : '藥盒準備中'}</div><div className="text-lg text-gray-500">等一下時間到會提醒吃藥</div></>}
+        {on && s === 'A' && (
+          <>
+            <div className="text-6xl animate-pulse">⏰</div>
+            <div className="text-5xl font-black text-amber-600">該吃藥了</div>
+            <div className="rounded-3xl bg-amber-50 border-4 border-amber-300 px-6 py-4 w-full max-w-md">
+              <div className="text-2xl font-bold text-gray-700">{col ? colLongLabel(col) : ''}</div>
+              <div className="text-4xl font-black text-gray-900 mt-1">{med}　1 顆</div>
+              {cell && <div className="text-lg text-gray-500 mt-1">藥盒：{BOX_DAYS[cell[0]]} {col ? colLabel(col) : ''} 那一格（黃燈）</div>}
+            </div>
+            <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
+          </>
+        )}
+        {on && s === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">吃了，謝謝！</div><div className="text-lg text-gray-500">藥盒也變綠燈了</div></>}
+        {on && s === 'M' && <><div className="text-7xl">⚠️</div><div className="text-4xl font-black text-red-700">這次藥還沒吃</div><div className="text-xl text-gray-600">已經通知家人</div></>}
+        {on && f.step === 'E' && <><div className="text-6xl">🎉</div><div className="text-4xl font-black text-gray-800">示範結束</div></>}
+        {!on && f?.ended === 'done' && <button type="button" onClick={onClose} className="rounded-2xl bg-gray-800 px-8 py-4 text-2xl font-black text-white">關閉示範畫面</button>}
+      </div>
+    </div>
+  );
+};
+
+// 電腦：示範控制台（接投影機）
+const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
+  const [f, setF] = useState(null);
+  const [info, setInfo] = useState(null);
+  const [elder, setElder] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [perm, setPerm] = useState(() => ('Notification' in window ? Notification.permission : 'unsupported'));
+  const [missedShown, setMissedShown] = useState(false);
+  const [tour, setTour] = useState(0);
+  const lastStep = useRef('');
+  const front = data.settings.espBox?.front !== false;
+  const loadInfo = () => api('/api/box').then((r) => r.json()).then(setInfo).catch(() => {});
+  const poll = () => api('/api/box/demo').then((r) => r.json()).then(setF).catch(() => {});
+  useEffect(() => { if (serverMode) { loadInfo(); poll(); } }, [serverMode]); // eslint-disable-line
+  // 示範中每秒更新；沒在示範每 15 秒看一下（別的裝置開始示範也看得到）
+  useEffect(() => {
+    if (!serverMode) return;
+    const t = setInterval(() => { poll(); }, f?.on ? 1000 : 15000);
+    const t2 = setInterval(loadInfo, f?.on ? 5000 : 20000);
+    return () => { clearInterval(t); clearInterval(t2); };
+  }, [serverMode, f?.on]); // eslint-disable-line
+  // 進到「漏服」：這台電腦跳通知（只在這台，不發給其他家人）
+  useEffect(() => {
+    const step = f?.on ? f.step : '';
+    if (step === 'M' && lastStep.current !== 'M' && !f.took2) {
+      setMissedShown(true);
+      demoNotify('⚠ 漏服提醒（示範）', `示範藥盒「${DEMO_MEDS[1]}」超過時間還沒吃`);
+    }
+    if (step === 'W' || !step) setMissedShown(false);
+    lastStep.current = step;
+  }, [f?.step, f?.on]); // eslint-disable-line
+  // 燈號巡禮：畫面也跟著跑
+  useEffect(() => {
+    if (!(f?.on && f.step === 'R')) return;
+    const t = setInterval(() => setTour((x) => x + 1), 180);
+    return () => clearInterval(t);
+  }, [f?.on, f?.step]);
+  if (!serverMode) return null;
+  const layout = info?.layout;
+  const act = async (a) => {
+    setBusy(a);
+    try {
+      if (a === 'start' && perm === 'default' && 'Notification' in window) { try { setPerm(await Notification.requestPermission()); } catch (e) {} }
+      const r = await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: a }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || '失敗');
+      setF(j);
+      if (a === 'stop') showToast('示範已結束，藥盒回到真的狀態');
+    } catch (e) { showToast(`示範：${e.message}`); }
+    setBusy('');
+  };
+  const seen = f?.seen || info?.lastSeen || 0;
+  const boxOnline = seen && Date.now() - seen < 60000;
+  const fw = Number(f?.fw || info?.fw || 0);
+  const on = !!f?.on;
+  const st = f?.st || '';
+  // 開始前的檢查：現在有真的該吃的藥、10 分鐘內就要吃 → 提醒先不要示範（示範時藥盒的燈暫停顯示真的狀態）
+  const realSt = !on ? info?.now?.st || '' : '';
+  const nx = !on ? info?.now?.nx : '';
+  const soon = nx && (() => { const d = toMin(nx) - (new Date().getHours() * 60 + new Date().getMinutes()); return d >= 0 && d <= 10; })();
+  const stepIdx = on ? DEMO_STEPS_INFO.findIndex((x) => x[0] === f.step) : -1;
+  // 燈號巡禮：照燈條順序（first）排
+  const ledRank = layout ? layout.cells.map((c, i) => ({ i, first: c[3] })).sort((a, b) => a.first - b.first).map((x) => x.i) : [];
+  const tourK = ledRank.length ? tour % ledRank.length : 0;
+  const color = (id) => {
+    if (!on) return '';
+    if (f.step === 'R') { const k = ledRank.indexOf(id); const d = (tourK - k + ledRank.length) % ledRank.length; return d === 0 ? 'bg-cyan-400 border-cyan-500 text-white' : d <= 2 ? 'bg-cyan-100 border-cyan-200 text-cyan-800' : ''; }
+    if (f.step === 'G') return (f.gb || []).includes(id) ? 'bg-blue-500 border-blue-600 text-white animate-pulse' : (f.gg || []).includes(id) ? 'bg-green-100 border-green-300 text-green-800' : '';
+    return demoCellColor(st[id]);
+  };
+  const label = (id) => (on && 'GABME'.includes(f.step) && (id === f.c1 || id === f.c2) ? (id === f.c1 ? DEMO_MEDS[0] : DEMO_MEDS[1]) : '');
+  return (
+    <div className={`${card} space-y-3`}>
+      {elder && <DemoElderScreen onClose={() => setElder(false)} />}
+      <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">🎓 上課示範模式</h2>
+      <div className="text-sm text-gray-600 space-y-1">
+        <p>藥盒用<b>假的藥單</b>（{DEMO_MEDS.join('、')}）跑一輪，大約 4 分鐘。示範時按的「吃了」<b>不會寫進真的服藥紀錄</b>，也不會發通知給其他家人；其他家人（例如爸爸）的提醒完全不受影響。</p>
+        <p className="text-xs text-gray-500">示範中藥盒的燈暫停顯示真的狀態，手機的真實吃藥提醒照常；按「結束示範」或 15 分鐘後，藥盒馬上回到真的狀態。</p>
+      </div>
+      {!layout ? <div className="rounded-xl bg-gray-50 p-3 text-sm font-bold text-gray-600">先在上面設定藥盒並按「同步到雲端」，才能示範。</div> : (
+        <>
+          {!on && (
+            <div className="space-y-1.5 text-sm">
+              <div className={`rounded-lg px-3 py-2 font-bold ${boxOnline ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'}`}>{boxOnline ? `✅ 藥盒已連線（${agoText(seen)}）` : `⚠ 藥盒沒連線（上次 ${agoText(seen)}）：插上 USB 電源；省電模式的話先按一下藥盒按鈕叫醒它`}</div>
+              {fw > 0 && fw < 8 && <div className="rounded-lg px-3 py-2 font-bold bg-amber-50 text-amber-800">⚠ 藥盒程式是第 {fw} 版：請重燒第 8 版，才會有燈號巡禮、示範畫面</div>}
+              {layout.power !== 'usb' && <div className="rounded-lg px-3 py-2 bg-amber-50 text-amber-800">建議上課前把供電方式改成「USB 插電」（省電模式會睡覺，示範前要先按一下按鈕叫醒）</div>}
+              {realSt.includes('A') && <div className="rounded-lg px-3 py-2 font-bold bg-red-50 text-red-800">⚠ 現在有真的該吃的藥：先吃完、按掉，再開始示範</div>}
+              {soon && <div className="rounded-lg px-3 py-2 font-bold bg-red-50 text-red-800">⚠ {nx} 就要吃真的藥了，等吃完再示範比較好</div>}
+              <div className={`rounded-lg px-3 py-2 ${perm === 'granted' ? 'bg-green-50 text-green-800' : 'bg-gray-50 text-gray-600'}`}>
+                {perm === 'granted' ? '✅ 這台可以跳通知（漏服那一步會跳出來）' : perm === 'denied' ? '這台的瀏覽器擋了通知：漏服那一步只會在畫面上顯示（要跳通知：網址列左邊的鎖頭 → 通知 → 允許）' : perm === 'unsupported' ? '這個瀏覽器不能跳通知：漏服那一步只會在畫面上顯示' : <>按「一鍵自動播放」時會問要不要允許通知（選允許，漏服那一步會跳出來）。另外要關掉 Windows 的「勿擾／專注模式」。</>}
+              </div>
+            </div>
+          )}
+          {on && (
+            <div className="space-y-2">
+              <ol className="space-y-1">
+                {DEMO_STEPS_INFO.map(([k, t, d], i) => (
+                  <li key={k} className={`flex gap-2 items-start rounded-lg px-2 py-1 text-sm ${i === stepIdx ? 'bg-blue-600 text-white font-bold' : i < stepIdx ? 'text-gray-400' : 'text-gray-700'}`}>
+                    <span className="w-5 shrink-0">{i < stepIdx ? '✓' : `${i + 1}.`}</span>
+                    <span>{t}<span className={`ml-1 font-normal ${i === stepIdx ? 'text-white' : 'text-gray-400'}`}>— {d}</span></span>
+                  </li>
+                ))}
+              </ol>
+              {f.step === 'A' && !f.took1 && (
+                <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3 text-center">
+                  <div className="text-lg font-black text-amber-800">👉 請按藥盒按鈕（或手機按「我吃了」）</div>
+                  <button type="button" disabled={!!busy} onClick={() => act('press')} className="mt-1 text-xs underline text-amber-700">藥盒按鈕壞了？用電腦代按</button>
+                </div>
+              )}
+              {f.step === 'A' && !!f.took1 && <div className="rounded-xl bg-green-50 border-2 border-green-300 p-3 text-center text-lg font-black text-green-800">✅ 收到「吃了」：藥盒、手機同時變綠</div>}
+              {missedShown && 'ME'.includes(f.step) && <div className="rounded-xl bg-red-600 p-4 text-center text-white"><div className="text-xl font-black">⚠ 漏服提醒（示範）</div><div className="text-sm">「{DEMO_MEDS[1]}」超過時間還沒吃，家屬馬上知道</div></div>}
+              {f.paused ? <div className="text-center text-sm font-bold text-gray-500">⏸ 暫停中</div> : null}
+            </div>
+          )}
+          <DemoBoxGrid layout={layout} front={front} color={color} label={label} />
+          {front && <div className="text-center text-xs text-gray-400">↓ 藥盒前面</div>}
+          {!on ? (
+            <button type="button" disabled={!!busy} onClick={() => act('start')} className="w-full rounded-xl bg-blue-600 py-4 text-lg font-black text-white disabled:opacity-50">▶ 一鍵自動播放</button>
+          ) : (
+            <div className="grid grid-cols-3 gap-2">
+              <button type="button" disabled={!!busy} onClick={() => act(f.paused ? 'resume' : 'pause')} className="rounded-xl bg-gray-100 py-3 text-sm font-black text-gray-700">{f.paused ? '▶ 繼續' : '⏸ 暫停'}</button>
+              <button type="button" disabled={!!busy} onClick={() => act('next')} className="rounded-xl bg-gray-100 py-3 text-sm font-black text-gray-700">⏭ 下一步</button>
+              <button type="button" disabled={!!busy} onClick={() => act('stop')} className="rounded-xl bg-red-600 py-3 text-sm font-black text-white">■ 結束示範</button>
+            </div>
+          )}
+          <button type="button" onClick={() => setElder(true)} className="w-full rounded-xl border-2 border-gray-200 py-2 text-sm font-bold text-gray-700">📱 這台當「長輩示範畫面」（在手機上按）</button>
+          <div className="text-xs text-gray-500 space-y-0.5">
+            <p><b>上課怎麼用：</b>電腦接投影機打開這一頁；手機也打開 App → 設定 → 這一張卡片，按「這台當長輩示範畫面」。電腦按「一鍵自動播放」。</p>
+            <p>藥盒用手機熱點連網（2.4GHz）。投影時不要打開家人清單、綁定 QR 碼或連結。</p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 const FamilyApp = ({ data, update, onExit, serverMode }) => {
   // 剛新增長輩切換過來：直接到設定頁，「幫長輩的手機安裝」的 QR 碼會自己打開
   const [tab, setTab] = useState(() => { try { return sessionStorage.getItem('medcare-open-invite') ? 'people' : 'home'; } catch (e) { return 'home'; } });
@@ -6383,26 +6633,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
             </div>
 
             <PillboxWifiCard data={data} update={update} serverMode={serverMode} showToast={showToast} card={card} />
-
-            <div className={`${card} space-y-3`}>
-              <h2 className="text-lg font-black text-gray-800 flex items-center gap-2"><BoltIcon className="w-5 h-5" />Arduino 藥盒（經由 Processing）</h2>
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-gray-700">長輩端連線藥盒</span>
-                <ToggleSwitch checked={data.settings.hwEnabled} onChange={() => setSetting('hwEnabled', !data.settings.hwEnabled)} />
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="font-bold text-gray-700">藥盒蜂鳴器</div>
-                  <div className={`text-sm font-bold ${data.settings.boxSound !== false ? 'text-gray-500' : 'text-red-600'}`}>{data.settings.boxSound !== false ? '開：時間到會嗶嗶響＋亮燈' : '關（靜音）：只亮燈、不會響'}</div>
-                </div>
-                <ToggleSwitch checked={data.settings.boxSound !== false} onChange={() => setSetting('boxSound', data.settings.boxSound === false)} />
-              </div>
-              <p className="text-xs text-gray-500 -mt-1">和長輩手機上的「靜音」分開：手機靜音不影響藥盒，藥盒關掉蜂鳴器也不影響手機。設定會存在 Arduino 裡，拔電再插上也記得。</p>
-              <label className="block"><span className="font-bold text-gray-700 text-sm">Processing WebSocket 位址</span>
-                <input value={data.settings.hwUrl} onChange={(e) => setSetting('hwUrl', e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1 font-mono text-sm" />
-              </label>
-              <p className="text-xs text-gray-500">先執行 Processing 的 MedCareBridge，再打開此開關。藥盒由<b>接著 Arduino 的那台電腦</b>控制：在那台電腦用 <span className="font-mono">http://localhost:3000/?key=…#elder</span> 打開長輩版（右上角會顯示藥盒連線狀態）；長輩的手機照常收通知，不會去連藥盒。</p>
-            </div>
+            <BoxDemoCard data={data} serverMode={serverMode} card={card} showToast={showToast} />
 
             <div className={`${card} space-y-3`}>
               <h2 className="text-lg font-black text-gray-800">基本資料</h2>
