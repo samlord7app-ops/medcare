@@ -5970,7 +5970,7 @@ const FamilyApp = ({ data, update, onExit, serverMode }) => {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button onClick={onExit} className="bg-white/15 px-3 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5"><UserIcon className="w-5 h-5" />{IS_SELF ? '回今天吃藥' : '長輩畫面'}</button>
+            <button onClick={onExit} className="bg-white/15 px-3 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5"><UserIcon className="w-5 h-5" />{IS_SELF ? '回今天吃藥' : `${pf?.label || data.settings.elderName || '長輩'}的大字畫面`}</button>
             <button onClick={() => setTab('settings')} className="bg-white/15 p-2 rounded-xl" aria-label="設定"><SettingsIcon className="w-6 h-6" /></button>
           </div>
         </div>
