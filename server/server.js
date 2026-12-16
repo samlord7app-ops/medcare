@@ -1204,23 +1204,26 @@ function cleanBox(b) {
   // 由右往左那幾排（第 2、4、6 排）可以有自己的每格燈數（照「第幾欄」排）；沒給就跟第 1 排一樣
   const countsRev = Array.isArray(b.countsRev) ? b.countsRev.map(Number) : null;
   if (countsRev && (countsRev.length !== cols || countsRev.some((n) => !Number.isInteger(n) || n < 1 || n > 8))) return null;
-  const gap = Math.max(0, Math.min(20, Number(b.gap) || 0));
+  const gap = Math.max(0, Math.min(50, Number(b.gap) || 0));
+  // 每次轉彎各自跳過幾顆（可以不一樣）、燈條開頭先跳過幾顆
+  const gaps = Array.isArray(b.gaps) && b.gaps.length === rows.length - 1 ? b.gaps.map((n) => Math.max(0, Math.min(50, Number(n) || 0))) : null;
+  const start = Math.max(0, Math.min(50, Number(b.start) || 0));
   const off = new Set((Array.isArray(b.off) ? b.off : []).map(Number));
   // 伺服器自己再算一次 S 型燈號，不直接相信送來的數字
   const cells = [];
-  let cur = 0;
+  let cur = start;
   rows.forEach((w, r) => {
     const order = [...Array(cols).keys()];
     if (r % 2 === 1) order.reverse();
     order.forEach((c) => { const n = r % 2 === 1 && countsRev ? countsRev[c] : counts[c]; cells.push([w, c, off.has(r * cols + c) ? 0 : 1, cur, n]); cur += n; });
-    if (r < rows.length - 1) cur += gap;
+    if (r < rows.length - 1) cur += gaps ? gaps[r] : gap;
   });
   cells.sort((a, b2) => (rows.indexOf(a[0]) * cols + a[1]) - (rows.indexOf(b2[0]) * cols + b2[1]));
   if (cur > 400) return null;
   // 每一格的英文代號與時間（藥盒螢幕只能顯示英文；藥盒連不上伺服器時照這個時間提醒）
   const colInfo = (Array.isArray(b.cols) ? b.cols : []).slice(0, cols).map((c) => ({ c: String(c?.c || '').replace(/[^\w .-]/g, '').slice(0, 10), t: Math.max(0, Math.min(1439, Math.round(Number(c?.t) || 0))) }));
   const name = String(b.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);   // 藥盒短名（螢幕顯示）
-  return { name, power: b.power === 'usb' ? 'usb' : 'battery', preset: String(b.preset || '').slice(0, 10), colDefs, rows, counts, ...(countsRev ? { countsRev } : {}), gap, off: [...off].filter((i) => i >= 0 && i < rows.length * cols), cells, total: cur, cols: colInfo.length === cols ? colInfo : [] };
+  return { name, power: b.power === 'usb' ? 'usb' : 'battery', preset: String(b.preset || '').slice(0, 10), colDefs, rows, counts, ...(countsRev ? { countsRev } : {}), gap, ...(gaps ? { gaps } : {}), start, off: [...off].filter((i) => i >= 0 && i < rows.length * cols), cells, total: cur, cols: colInfo.length === cols ? colInfo : [] };
 }
 // 藥盒要的資料：今天每一格的狀態
 //   st：每一格一個字（跟 cells 同順序）E＝不用亮（沒藥、別天、關掉）W＝還沒到 A＝該吃了 T＝吃了 M＝漏服
