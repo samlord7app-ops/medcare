@@ -2700,19 +2700,19 @@ const normName = (s) => String(s || '').toLowerCase().replace(/[（(].*?[）)]/g
 // 資料是公開的（伺服器每週從食藥署下載一次）；照片和辨識出的文字都只在手機上比對，不會上傳
 let drugDB = null;
 let drugDBLoading = null;
-const DRUGDB_CACHE = 'medcare-drugdb-v1';
+const DRUGDB_CACHE = 'medcare-drugdb-v2';   // v2：多了適應症、主成分
 const DRUG_FORM_EN = /\b(tablets?|tabs?|capsules?|caps?|film|coated|f\.?c\.?|s\.?c\.?|enteric|sugar|sustained|extended|controlled|modified|prolonged|release|retard|s\.?r\.?|e\.?r\.?|x\.?r\.?|c\.?r\.?|oral|orally|disintegrating|o\.?d\.?|solution|suspension|syrup|injection|inj|granules?|powder|cream|ointment|microencapsulated|soft|hard|chewable|dispersible|effervescent|mg|mcg|ug|g|ml|iu|bottle|pack)\b/g;
 const dnormEn = (s) => toHalfWidth(s).toLowerCase().replace(/"[^"]*"|\([^)]*\)/g, ' ').replace(DRUG_FORM_EN, ' ').replace(/[^a-z0-9]+/g, '');
 const dnormZh = (s) => toHalfWidth(s).replace(/[^一-鿿0-9]+/g, '');
 const ngrams = (s, n) => { const out = new Set(); if (!s) return out; if (s.length <= n) { out.add(s); return out; } for (let i = 0; i + n <= s.length; i++) out.add(s.slice(i, i + n)); return out; };
 
-// rows：[[許可證字號, 中文品名, 英文品名, 外觀, 圖片網址], …]
+// rows：[[許可證字號, 中文品名, 英文品名, 外觀, 圖片網址, 適應症, 主成分], …]（後兩個來自藥品許可證資料，可能沒有）
 const buildDrugIndex = (rows) => {
   const items = []; const en = new Map(); const zh = new Map();
   rows.forEach((r, id) => {
     const ek = dnormEn(r[2] || ''); const zk = dnormZh(r[1] || '');
     const eg = ngrams(ek, 3); const zg = ngrams(zk, 2);
-    items.push({ id, lic: r[0] || '', zh: r[1] || '', en: r[2] || '', look: r[3] || '', img: r[4] || '', eg, zg });
+    items.push({ id, lic: r[0] || '', zh: r[1] || '', en: r[2] || '', look: r[3] || '', img: r[4] || '', ind: r[5] || '', ing: r[6] || '', eg, zg });
     eg.forEach((g) => { let a = en.get(g); if (!a) en.set(g, (a = [])); a.push(id); });
     zg.forEach((g) => { let a = zh.get(g); if (!a) zh.set(g, (a = [])); a.push(id); });
   });
@@ -2791,7 +2791,13 @@ const loadDrugDB = async () => {
 
 const DRUG_STRONG = 0.58;   // 夠像、而且明顯比第二名像，才直接採用（還是要人確認）
 const strongPick = (c) => c[0] && c[0].score >= DRUG_STRONG && (!c[1] || c[0].score - c[1].score >= 0.08 || dnormZh(c[0].zh) === dnormZh(c[1].zh));
-const fdaPatch = (c) => ({ name: c.zh || c.en, look: c.look || '', imgUrl: c.img || '', licenseNo: c.lic || '', fdaEn: c.en || '', fdaOk: true });
+const fdaPatch = (c) => ({ name: c.zh || c.en, look: c.look || '', imgUrl: c.img || '', licenseNo: c.lic || '', fdaEn: c.en || '', fdaInd: c.ind || '', fdaIng: c.ing || '', fdaOk: true });
+// 查到食藥署資料後，帶入用途（許可證的適應症）、主成分，再依成分加上一般性的注意事項、不可併用（都要家屬確認才給長輩看）
+const fdaInfoFill = (m, c) => {
+  const base = { ...m, indication: m.indication || c.ind || '', ingredient: m.ingredient || c.ing || '' };
+  const g = suggestMedInfo({ ...base, name: `${m.name || ''} ${c.zh || ''} ${c.en || ''}` });
+  return { indication: base.indication || g.indication, ingredient: base.ingredient, cautions: [...new Set([...(m.cautions || []), ...g.cautions])], avoid: [...new Set([...(m.avoid || []), ...g.avoid])] };
+};
 
 // 本機辨識結果 × 食藥署資料：每一行（和下一行合起來）都找最像的藥，對回每一筆草稿；草稿沒抓到、但資料很確定的藥，另外新增
 const fdaMatchDrafts = (db, drafts, rawText, opt = {}) => {
@@ -2880,10 +2886,10 @@ const DrugLookPicker = ({ name, onPick, onClose }) => {
       {st.res.map((c) => (
         <button type="button" key={`${c.lic}${c.look}`} onClick={() => onPick(c)} className="w-full text-left flex gap-3 items-center bg-white rounded-xl p-2 border border-gray-200">
           {c.img ? <img src={c.img} alt="" onError={hideBrokenImg} className="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0" /> : <div className="w-14 h-14 rounded-lg bg-slate-100 shrink-0" />}
-          <div className="min-w-0"><div className="font-black text-gray-900 leading-tight">{c.zh || c.en}</div><div className="text-xs text-gray-500">{c.en}</div><div className="text-sm text-gray-700">{c.look || '（沒有外觀描述）'}</div></div>
+          <div className="min-w-0"><div className="font-black text-gray-900 leading-tight">{c.zh || c.en}</div><div className="text-xs text-gray-500">{c.en}</div><div className="text-sm text-gray-700">{c.look || '（沒有外觀描述）'}</div>{c.ind && <div className="text-xs text-teal-800">用途：{c.ind}</div>}</div>
         </button>
       ))}
-      {st.res.length > 0 && <div className="text-xs text-gray-500">資料來源：食藥署藥品外觀資料集。請對照藥袋選正確的那一個（不同藥廠外觀會不一樣）。</div>}
+      {st.res.length > 0 && <div className="text-xs text-gray-500">資料來源：食藥署藥品外觀資料集、藥品許可證資料集（用途＝許可證上的適應症）。請對照藥袋選正確的那一個（不同藥廠外觀會不一樣）。</div>}
     </div>
   );
 };
@@ -3101,9 +3107,9 @@ const RxImport = ({ serverMode, existingMeds = [], onImport, onClose, parseUrl =
       dose: d.dose,
       look: d.look || '',
       imgUrl: d.imgUrl || '',
-      ingredient: d.ingredient || '',
+      ingredient: d.ingredient || d.fdaIng || '',
       licenseNo: d.licenseNo || '',
-      ...(() => { const g = suggestMedInfo({ name: d.name, ingredient: d.ingredient, indication: d.indication }); return { indication: g.indication, cautions: g.cautions, avoid: g.avoid, infoOk: false }; })(),
+      ...(() => { const g = suggestMedInfo({ name: `${d.name} ${d.fdaEn || ''}`, ingredient: d.ingredient || d.fdaIng, indication: d.indication || d.fdaInd }); return { indication: d.indication || d.fdaInd || g.indication, cautions: g.cautions, avoid: g.avoid, infoOk: false }; })(),
       slots: SLOTS.map((s) => s.key).filter((k) => d.slots.includes(k)),
       meal: d.meal,
       withWater: true,
@@ -3409,6 +3415,7 @@ const MedEditor = ({ med, onSave, onClose }) => {
   const sug = suggestMedInfo(m);
   const applySug = () => { set('indication', m.indication || sug.indication); setCautionText([...new Set([...cautionText.split('\n').map((x) => x.trim()).filter(Boolean), ...sug.cautions])].join('\n')); setAvoidText([...new Set([...avoidText.split(/[、,，\s]+/).filter(Boolean), ...sug.avoid])].join('、')); };
   const [lookOpen, setLookOpen] = useState(false);
+  const [fdaNote, setFdaNote] = useState('');
   const set = (k, v) => setM((p) => ({ ...p, [k]: v }));
   const toggleSlot = (k) => set('slots', m.slots.includes(k) ? m.slots.filter((x) => x !== k) : [...m.slots, k]);
   const save = () => {
@@ -3455,10 +3462,18 @@ const MedEditor = ({ med, onSave, onClose }) => {
           <label className="block"><span className="font-bold text-gray-700">開始日期（選填）</span><input type="date" className={input} value={m.startDate || ''} onChange={(e) => set('startDate', e.target.value)} /></label>
           <label className="block"><span className="font-bold text-gray-700">最後一天（選填）</span><input type="date" className={input} value={m.endDate || ''} onChange={(e) => set('endDate', e.target.value)} /></label>
         </div>
-        <label className="block"><span className="font-bold text-gray-700">外觀（選填）</span><input className={input} value={m.look || ''} onChange={(e) => set('look', e.target.value)} placeholder="例：白色圓形錠、刻字 AML 5" /></label>
+        <label className="block"><span className="font-bold text-gray-700 flex justify-between items-center">外觀（選填）{m.look && <button type="button" onClick={(e) => { e.preventDefault(); set('look', ''); }} className="text-sm font-bold text-red-600">清除外觀</button>}</span><input className={input} value={m.look || ''} onChange={(e) => set('look', e.target.value)} placeholder="例：白色圓形錠、刻字 AML 5" /></label>
         {lookOpen
-          ? <DrugLookPicker name={m.name} onPick={(c) => { setM((p) => ({ ...p, look: c.look || p.look, imgUrl: c.img || '', licenseNo: c.lic || p.licenseNo })); setLookOpen(false); }} onClose={() => setLookOpen(false)} />
+          ? <DrugLookPicker name={m.name} onPick={(c) => {
+            const cur = { ...m, cautions: cautionText.split('\n').map((x) => x.trim()).filter(Boolean), avoid: avoidText.split(/[、,，\s]+/).map((x) => x.trim()).filter(Boolean) };
+            const f = fdaInfoFill(cur, c);
+            setM((p) => ({ ...p, look: c.look || p.look, imgUrl: c.img || '', licenseNo: c.lic || p.licenseNo, indication: f.indication, ingredient: f.ingredient, infoOk: false }));
+            setCautionText(f.cautions.join('\n')); setAvoidText(f.avoid.join('、'));
+            setFdaNote(c.ind || f.cautions.length || f.avoid.length ? `已帶入：${[c.ind && '用途（食藥署許可證的適應症）', c.ing && '主成分', (f.cautions.length || f.avoid.length) && '依成分的一般注意事項、不可併用'].filter(Boolean).join('、')}。請對照藥袋確認，再勾下面的確認框。` : '這個藥在食藥署資料裡沒有適應症，用途請照藥袋填。');
+            setLookOpen(false);
+          }} onClose={() => setLookOpen(false)} />
           : <button type="button" onClick={() => setLookOpen(true)} className="text-sm font-bold text-blue-700">🔍 用藥名查食藥署的正確外觀和圖片</button>}
+        {fdaNote && <div className="text-sm font-bold text-teal-800 bg-teal-50 rounded-xl px-3 py-2">{fdaNote}</div>}
         {m.imgUrl && !m.photo && <div className="text-xs text-gray-500">目前顯示食藥署的官方圖片；拍了自己的照片會優先顯示自己的。<button type="button" onClick={() => set('imgUrl', '')} className="ml-2 underline">不要官方圖片</button></div>}
         <div>
           <span className="font-bold text-gray-700">藥品照片（選填，補藥和長輩找藥時會顯示）</span>
@@ -3468,7 +3483,7 @@ const MedEditor = ({ med, onSave, onClose }) => {
               <PhotoPick camera onPick={(url) => set('photo', url)} className="text-center bg-blue-50 text-blue-700 font-black py-3 rounded-xl cursor-pointer">📷 拍照</PhotoPick>
               <PhotoPick onPick={(url) => set('photo', url)} className="text-center bg-blue-50 text-blue-700 font-black py-3 rounded-xl cursor-pointer">🖼 上傳圖片</PhotoPick>
             </div>
-            {m.photo && <button type="button" onClick={() => set('photo', '')} className="px-3 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold text-sm">移除</button>}
+            {(m.photo || m.imgUrl) && <button type="button" onClick={() => (m.photo ? set('photo', '') : set('imgUrl', ''))} className="px-3 py-3 rounded-xl bg-red-50 text-red-700 font-bold text-sm" aria-label="刪除藥品圖片">刪除{m.photo ? '照片' : '圖片'}</button>}
           </div>
         </div>
         <div className="bg-teal-50 rounded-2xl p-3 space-y-2">
@@ -3930,14 +3945,18 @@ const BoxMap = ({ photo, spots = [], lit = [], done = [], onTap, onPick, small =
 );
 // 有照藥盒、也標好格子位置：用照片顯示；格子比標的多時，多出來的用一般格子圖
 // Wi-Fi 智慧藥盒：照藥盒的樣子畫（一排一天、每排幾格），有藥的格子標號碼
+// front（預設）：照「站在藥盒前面往下看」排：第 1 排（例如週日）在最下面、靠近自己，最後一排在最上面
+const boxRowOrder = (W) => { const idx = W.rows.map((_, r) => r); return W.front === false ? idx : idx.reverse(); };
 const WifiGrid = ({ W, cells, lit = [], done = [], onPick }) => {
   const C = W.cols.length;
+  const front = W.front !== false;
   return (
     <div className="overflow-x-auto">
+      {front && <div className="text-center text-xs text-gray-400 mb-1">↑ 藥盒後面</div>}
       <table className="w-full border-collapse text-center text-xs" style={{ tableLayout: 'fixed' }}>
         <thead><tr><th className="p-1" />{W.cols.map((c, i) => <th key={i} className="p-1 font-black text-gray-700">{colLabel(c)}</th>)}</tr></thead>
         <tbody>
-          {W.rows.map((w, r) => (
+          {boxRowOrder(W).map((r) => [W.rows[r], r]).map(([w, r]) => (
             <tr key={r}>
               <td className="p-1 font-black text-gray-700 whitespace-nowrap">{BOX_DAYS[w]}</td>
               {W.cols.map((_, c) => {
@@ -3954,6 +3973,7 @@ const WifiGrid = ({ W, cells, lit = [], done = [], onPick }) => {
           ))}
         </tbody>
       </table>
+      {front && <div className="text-center text-xs font-bold text-gray-500 mt-1">↓ 藥盒前面（靠近自己、控制盒這邊）</div>}
     </div>
   );
 };
@@ -4046,7 +4066,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const [by, setBy] = useState(() => lsGet('medcare-refill-by') || '');
   const [pickup, setPickup] = useState(draft?.pickup || '');
   // 補藥過程中拍照匯入、修改、加照片：先放在這裡，按最後的「完成，通知家人」才寫進藥品設定
-  const [pend, setPend] = useState(() => draft?.pend || { add: [], edit: {} });
+  const [pend, setPend] = useState(() => ({ add: [], edit: {}, del: [], ...(draft?.pend || {}) }));   // del：要從藥品設定刪掉的舊藥（補完才刪）
   const [wMsg, setWMsg] = useState('');
   const wShow = (m) => { setWMsg(m); setTimeout(() => setWMsg(''), 3500); };
   const allMeds = useMemo(() => {
@@ -4054,7 +4074,15 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     return [...(data.meds || []).map((m) => pend.edit[m.id] || m), ...pend.add.filter((m) => !ids.has(m.id))];
   }, [data.meds, pend]);
   const pendKind = (id) => (pend.add.some((m) => m.id === id) ? 'add' : pend.edit[id] ? 'edit' : '');
-  const pendCount = pend.add.length + Object.keys(pend.edit).length;
+  const isDel = (id) => (pend.del || []).includes(id);
+  const pendCount = pend.add.length + Object.keys(pend.edit).length + (pend.del || []).length;
+  // 刪除舊品項：這次新增的直接拿掉；原本就有的先標「將刪除」，按完成才從藥品設定移除（過去的服藥紀錄會保留）
+  const delMed = (m) => {
+    if (!window.confirm(`要把「${m.name}」從藥品設定刪掉嗎？\n\n按完成後才會刪；刪掉後不會再提醒，過去的服藥紀錄會保留。`)) return;
+    setOk((x) => ({ ...x, [m.id]: false }));
+    setPend((p) => (p.add.some((x) => x.id === m.id) ? { ...p, add: p.add.filter((x) => x.id !== m.id) } : { ...p, del: [...new Set([...(p.del || []), m.id])] }));
+  };
+  const undelMed = (m) => setPend((p) => ({ ...p, del: (p.del || []).filter((x) => x !== m.id) }));
   const stageMed = (m) => setPend((p) => (p.add.some((x) => x.id === m.id)
     ? { ...p, add: p.add.map((x) => (x.id === m.id ? m : x)) }
     : (data.meds || []).some((x) => x.id === m.id) ? { ...p, edit: { ...p.edit, [m.id]: m } } : { ...p, add: [...p.add, m] }));
@@ -4066,7 +4094,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   }, [step, ok, skip, o, override, placeIdx, placed, stockIn, pickup, pend]); // eslint-disable-line
 
   const meds = allMeds.filter((m) => !m.endDate || m.endDate >= today);
-  const inUse = meds.filter((m) => !skip[m.id]);
+  const inUse = meds.filter((m) => !skip[m.id] && !isDel(m.id));
   const byId = Object.fromEntries(allMeds.map((m) => [m.id, m]));
   const rec = recommendRefill(inUse, o);
   // 不能拆開分的藥（藥水、外用、需要時吃…）、直立式藥盒：一定整袋放；其他照家屬的選擇，沒選就照建議
@@ -4126,7 +4154,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const saveMed = (m) => { stageMed(m); setOk((x) => ({ ...x, [m.id]: false })); setEditing(null); };
   // 照藥袋匯入：之前就有的藥直接改原本那一筆；這次領的數量、天數直接帶入，不用一個一個輸
   const importBags = (list) => {
-    const next = { add: [...pend.add], edit: { ...pend.edit } };
+    const next = { add: [...pend.add], edit: { ...pend.edit }, del: [...(pend.del || [])] };
     const sIn = {}; const touched = []; let maxDays = 0;
     list.forEach(({ _replaceId, ...item }) => {
       if (item.rxDays) maxDays = Math.max(maxDays, item.rxDays);
@@ -4224,7 +4252,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     const changed = [];
     update((d) => ({
       ...d,
-      meds: [...d.meds.map((m) => pend.edit[m.id] || m), ...pend.add.filter((m) => !d.meds.some((x) => x.id === m.id))].map(({ rxTotal, rxDays, ...m }) => {
+      meds: [...d.meds.filter((m) => !(pend.del || []).includes(m.id)).map((m) => pend.edit[m.id] || m), ...pend.add.filter((m) => !d.meds.some((x) => x.id === m.id))].map(({ rxTotal, rxDays, ...m }) => {
         const v = stockIn[m.id];
         const patch = {};
         if (v !== undefined && v !== '' && !Number.isNaN(Number(v))) { patch.stock = Math.max(0, Number(v)); if (!hasStock(m) || Number(m.stock) !== patch.stock) changed.push(m.name); }
@@ -4235,10 +4263,10 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
       settings: { ...(anySplit || o.box !== 'none' ? { ...d.settings, pillbox: { ...(d.settings.pillbox || {}), enabled: true, days: o.days, lastRefill: start } } : d.settings), ...(W ? { espBox: { ...(d.settings.espBox || {}), ...W } } : {}) },
       events: addEvent(d.events, { type: 'refill_done', by: name || '家人', until, message: noBox ? `${name || '家人'}補好藥了（沒有用藥盒，藥放在原本的藥袋）` : `${name || '家人'}補好藥了：${METHOD_TEXT[method]}，共 ${cells.length} 格${until ? `，可以吃到 ${mdText(until)}` : ''}` }),
     }));
-    doneRef.current = true; refillDraftClear(); setPend({ add: [], edit: {} });
+    doneRef.current = true; refillDraftClear(); setPend({ add: [], edit: {}, del: [] });
     onDone?.(plan);
   };
-  const restart = () => { setPend({ add: [], edit: {} }); setStep('box'); setOk({}); setSkip({}); setPlaceIdx(0); setPlaced({}); setStockIn({}); setPickup(''); setOverride({ ...(last?.override || {}) }); };
+  const restart = () => { setPend({ add: [], edit: {}, del: [] }); setStep('box'); setOk({}); setSkip({}); setPlaceIdx(0); setPlaced({}); setStockIn({}); setPickup(''); setOverride({ ...(last?.override || {}) }); };
 
   const head = (n, t) => (
     <div className="flex justify-between items-center">
@@ -4258,6 +4286,23 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const check = (k, label) => <label className="flex items-start gap-2 text-sm text-gray-800"><input type="checkbox" className="mt-1" checked={!!o[k]} onChange={(e) => setOpt(k, e.target.checked)} /><span>{label}</span></label>;
 
   const s = steps[Math.min(placeIdx, Math.max(0, steps.length - 1))];
+  // 分格建議：每一格的明細（點格子看一格，或展開看全部）
+  const [peek, setPeek] = useState(0);
+  const cellCard = (c) => (
+    <div key={c.no} className={`rounded-2xl border-2 p-3 space-y-2 ${c.kind === 'split' ? 'border-gray-200 bg-gray-50' : 'border-amber-200 bg-amber-50'}`}>
+                  <div className="flex gap-3 items-center">
+                    <span className="w-10 h-10 rounded-xl bg-slate-900 text-white text-xl font-black flex items-center justify-center shrink-0">{c.no}</span>
+                    <div className="min-w-0"><div className="font-black text-gray-900">{cellWhen(c, { start, days: o.days }, data.settings) || c.label}</div>{c.why && <div className="text-xs text-gray-500">為什麼放一起：{c.why}</div>}</div>
+                  </div>
+                  <CellMedRows c={c} byId={byId} extra={c.kind === 'bag' && bagGroups.length > 0 ? (m) => (
+                    <select value={o.moves[m.id] || ''} onChange={(e) => setO((y) => ({ ...y, moves: { ...y.moves, [m.id]: e.target.value } }))} className="shrink-0 w-20 border border-gray-300 rounded-lg px-1 py-1 text-xs bg-white" aria-label={`${m.name} 移到別格`}>
+                      <option value="">移到…</option>
+                      {bagGroups.filter((g) => g.no !== c.no).map((g) => <option key={g.no} value={g.sig}>第 {g.no} 格</option>)}
+                      <option value={`own:${m.id}`}>自己一格</option>
+                    </select>
+                  ) : null} />
+                </div>
+  );
   // Wi-Fi 智慧藥盒：一包一包放的時候，藥盒把要放的格子亮藍燈（放好的亮淡綠）；離開這一步就關掉
   const [guideOnline, setGuideOnline] = useState(null);
   const guideSent = useRef(false);
@@ -4268,10 +4313,20 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
     if (!guideKey) { if (guideSent.current) { guideSent.current = false; api('/api/box/guide', { method: 'PUT', body: JSON.stringify({ cells: [] }) }).catch(() => {}); } return; }
     const lit = s.cells.filter((n) => n <= wifiN).map((n) => n - 1);
     const done = steps.filter((x) => placed[x.key]).flatMap((x) => x.cells).filter((n) => n <= wifiN && !s.cells.includes(n)).map((n) => n - 1);
-    guideSent.current = true;
-    api('/api/box/guide', { method: 'PUT', body: JSON.stringify({ cells: lit, done }) }).then((r) => r.json()).then((j) => setGuideOnline(!!j.online)).catch(() => setGuideOnline(false));
+    guideSent.current = JSON.stringify({ cells: lit, done });
+    api('/api/box/guide', { method: 'PUT', body: guideSent.current }).then((r) => r.json()).then((j) => setGuideOnline(!!j.online)).catch(() => setGuideOnline(false));
   }, [guideKey]); // eslint-disable-line
   useEffect(() => () => { if (guideSent.current) api('/api/box/guide', { method: 'PUT', body: JSON.stringify({ cells: [] }) }).catch(() => {}); }, []);
+  // 放藥時每 5 秒看一次藥盒有沒有連上（有連上才會亮藍燈）
+  const [boxLive, setBoxLive] = useState(null);
+  useEffect(() => {
+    if (!serverMode || !wifiN || step !== 'place') return undefined;
+    let n = 0;
+    const tick = () => (n++ % 12 === 11 && typeof guideSent.current === 'string' ? api('/api/box/guide', { method: 'PUT', body: guideSent.current }).catch(() => {}) : null, api('/api/box').then((r) => r.json()).then((j) => setBoxLive({ seen: j.lastSeen || 0, power: j.layout?.power || 'battery', fw: j.fw || '' })).catch(() => {}));   // 每分鐘重送一次帶路（停在同一包很久也不會自己熄掉）
+    tick();
+    const t = setInterval(tick, 5000);
+    return () => clearInterval(t);
+  }, [serverMode, wifiN, step]);
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 overflow-y-auto">
       {editing && <MedEditor med={editing} onSave={saveMed} onClose={() => setEditing(null)} />}
@@ -4340,7 +4395,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
         {step === 'verify' && (
           <div className={`${card} space-y-3`}>
             {head(2, '核對藥品')}
-            <p className="text-sm text-gray-600">照處方箋或藥袋，確認每一種藥的品項、外觀、吃法都對，<b>每一項都按「正確」</b>才能往下。這次不用補的藥按「這次不補」。</p>
+            <p className="text-sm text-gray-600">照處方箋或藥袋，確認每一種藥的品項、外觀、吃法都對，<b>每一項都按「正確」</b>才能往下。這次不用補的藥按「這次不補」；已經停掉、不會再吃的藥按「刪除」。</p>
             <p className="text-sm text-blue-800 bg-blue-50 rounded-xl px-3 py-2">藥品不對？直接在這裡按「拍處方箋／藥袋」匯入，或在藥上按「修改」，不用先按正確。這裡拍照匯入、修改、加的照片，<b>要做到最後按「完成，通知家人」才會存進「藥品設定」</b>；沒完成前，長輩的提醒和藥品設定都不會變。先關掉也可以，進度會留著，回來接著做。{draft && Object.keys(draft.ok || {}).length > 0 && <button onClick={restart} className="ml-1 underline font-bold">從頭重新核對</button>}</p>
             <div className="grid grid-cols-2 gap-2">
               <button onClick={() => setRxOpen(true)} className="bg-blue-50 text-blue-700 font-black py-2.5 rounded-xl flex items-center justify-center gap-1"><CameraIcon className="w-5 h-5" />拍處方箋／藥袋</button>
@@ -4349,13 +4404,14 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             {changeBox}
             {!meds.length && <p className="text-gray-700">還沒有藥品，請先拍處方箋或手動新增。</p>}
             {meds.map((m) => (
-              <div key={m.id} className={`rounded-2xl border-2 p-3 ${skip[m.id] ? 'border-gray-200 bg-gray-50 opacity-60' : ok[m.id] ? 'border-green-400 bg-green-50' : 'border-gray-200'}`}>
+              <div key={m.id} className={`rounded-2xl border-2 p-3 ${isDel(m.id) ? 'border-red-200 bg-red-50' : skip[m.id] ? 'border-gray-200 bg-gray-50 opacity-60' : ok[m.id] ? 'border-green-400 bg-green-50' : 'border-gray-200'}`}>
                 <div className="flex gap-3 items-start">
                   <PhotoPick onPick={(url) => stageMed({ ...m, photo: url })} className="relative cursor-pointer shrink-0"><MedThumb med={m} size="w-20 h-20" zoom={false} />{!medImg(m) && <span className="absolute -bottom-1 inset-x-0 text-center text-xs font-black text-blue-700">加照片</span>}</PhotoPick>
                   <div className="min-w-0">
+                    {isDel(m.id) && <span className="inline-block text-xs font-black px-2 py-0.5 rounded mb-0.5 bg-red-600 text-white">將刪除（按完成後從藥品設定移除）</span>}
                     {(() => {
                       const k = pendKind(m.id);
-                      if (!k) return null;
+                      if (!k || isDel(m.id)) return null;
                       const d = k === 'edit' && origById[m.id] ? medDiff(origById[m.id], m) : '';
                       return <span className={`inline-block text-xs font-black px-2 py-0.5 rounded mb-0.5 ${k === 'add' ? 'bg-purple-600 text-white' : d ? 'bg-red-600 text-white' : 'bg-amber-100 text-amber-900'}`}>{k === 'add' ? '★ 這次新增的藥' : d ? `★ 用法改了：${d}` : '資料已更新'}（補完才存進藥品設定）</span>;
                     })()}
@@ -4365,11 +4421,16 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                     {pendKind(m.id) && m.rxTotal > 0 && <div className="text-xs font-bold text-blue-800">這次藥袋：{qtyText(m, m.rxTotal)}{m.rxDays ? `，${m.rxDays} 天份` : ''}</div>}
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 mt-2">
-                  <button onClick={() => setEditing(m)} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">修改</button>
-                  <button onClick={() => { setSkip((x) => ({ ...x, [m.id]: !x[m.id] })); setOk((x) => ({ ...x, [m.id]: false })); }} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">{skip[m.id] ? '要補' : '這次不補'}</button>
-                  {!skip[m.id] && <button onClick={() => setOk((x) => ({ ...x, [m.id]: !x[m.id] }))} className={`font-black py-2 rounded-xl text-sm ${ok[m.id] ? 'bg-green-600 text-white' : 'bg-white border-2 border-green-600 text-green-700'}`}>{ok[m.id] ? '✓ 正確' : '正確'}</button>}
-                </div>
+                {isDel(m.id) ? (
+                  <button onClick={() => undelMed(m)} className="w-full mt-2 bg-white border-2 border-red-200 text-red-700 font-bold py-2 rounded-xl text-sm">取消刪除</button>
+                ) : (
+                  <div className="grid grid-cols-4 gap-2 mt-2">
+                    <button onClick={() => setEditing(m)} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">修改</button>
+                    <button onClick={() => { setSkip((x) => ({ ...x, [m.id]: !x[m.id] })); setOk((x) => ({ ...x, [m.id]: false })); }} className="bg-gray-100 text-gray-700 font-bold py-2 rounded-xl text-sm">{skip[m.id] ? '要補' : '這次不補'}</button>
+                    <button onClick={() => delMed(m)} className="bg-red-50 text-red-700 font-bold py-2 rounded-xl text-sm">刪除</button>
+                    {!skip[m.id] && <button onClick={() => setOk((x) => ({ ...x, [m.id]: !x[m.id] }))} className={`font-black py-2 rounded-xl text-sm ${ok[m.id] ? 'bg-green-600 text-white' : 'bg-white border-2 border-green-600 text-green-700'}`}>{ok[m.id] ? '✓ 正確' : '正確'}</button>}
+                  </div>
+                )}
               </div>
             ))}
             {nav(() => setStep('box'), () => setStep(noBox ? 'finish' : 'method'), allOk ? (noBox ? '下一步：更新藥量' : '下一步：怎麼分') : `還有 ${inUse.filter((m) => !ok[m.id]).length} 項沒按正確`, !allOk)}
@@ -4484,8 +4545,11 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
           <div className={`${card} space-y-4`}>
             {head(4, `分格建議（共 ${cells.length} 格）`)}
             <div className="text-sm text-gray-700">{METHOD_TEXT[method]}{until ? `・第 1 格是 ${mdText(start)}，可以吃到 ${mdText(until)}` : ''}</div>
-            <div className="rounded-2xl bg-amber-50 border-2 border-amber-200 p-3 text-sm text-amber-900 font-bold">請在每個格子、盒子、籃子、夾鏈袋或小杯上寫上號碼 1、2、3…（下一頁也可以列印號碼貼紙）。</div>
-            <BoxOrGrid o={o} cells={cells} />
+            {o.box === 'wifi'
+              ? <div className="rounded-2xl bg-blue-50 border-2 border-blue-200 p-3 text-sm text-blue-900 font-bold">格子位置跟實際藥盒一樣：一排一天、每格一個時間（藥盒上已標好星期和飯前飯後）。放藥時，藥盒會把要放的那一格亮藍燈。</div>
+              : <div className="rounded-2xl bg-amber-50 border-2 border-amber-200 p-3 text-sm text-amber-900 font-bold">請在每個格子、盒子、籃子、夾鏈袋或小杯上寫上號碼 1、2、3…（下一頁也可以列印號碼貼紙）。</div>}
+            <BoxOrGrid o={o} cells={cells} lit={peek ? [peek] : []} onPick={(c) => setPeek((p) => (p === c.no ? 0 : c.no))} />
+            <div className="text-xs text-gray-500 text-center">點格子可以看那一格放什麼</div>
             {(wifiMissDays.length > 0 || wifiAway) && (
               <div className="rounded-2xl bg-red-50 border-2 border-red-300 p-3 text-sm text-red-900 space-y-1">
                 <div className="font-black">⚠ 這些藥不會放進 Wi-Fi 藥盒，到時間藥盒不會亮（手機照常提醒）</div>
@@ -4493,24 +4557,12 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 {wifiAway && <div>藥盒沒有那個時段的格子：{wifiAway.meds.map((x) => byId[x.id]?.name).filter(Boolean).join('、')}（另外整袋放，第 {wifiAway.no} 格）</div>}
               </div>
             )}
-            <div className="space-y-2">
-              {cells.map((c) => (
-                <div key={c.no} className={`rounded-2xl border-2 p-3 space-y-2 ${c.kind === 'split' ? 'border-gray-200 bg-gray-50' : 'border-amber-200 bg-amber-50'}`}>
-                  <div className="flex gap-3 items-center">
-                    <span className="w-10 h-10 rounded-xl bg-slate-900 text-white text-xl font-black flex items-center justify-center shrink-0">{c.no}</span>
-                    <div className="min-w-0"><div className="font-black text-gray-900">{cellWhen(c, { start, days: o.days }, data.settings) || c.label}</div>{c.why && <div className="text-xs text-gray-500">為什麼放一起：{c.why}</div>}</div>
-                  </div>
-                  <CellMedRows c={c} byId={byId} extra={c.kind === 'bag' && bagGroups.length > 0 ? (m) => (
-                    <select value={o.moves[m.id] || ''} onChange={(e) => setO((y) => ({ ...y, moves: { ...y.moves, [m.id]: e.target.value } }))} className="shrink-0 w-20 border border-gray-300 rounded-lg px-1 py-1 text-xs bg-white" aria-label={`${m.name} 移到別格`}>
-                      <option value="">移到…</option>
-                      {bagGroups.filter((g) => g.no !== c.no).map((g) => <option key={g.no} value={g.sig}>第 {g.no} 格</option>)}
-                      <option value={`own:${m.id}`}>自己一格</option>
-                    </select>
-                  ) : null} />
-                </div>
-              ))}
-            </div>
+            {peek > 0 && cells.filter((c) => c.no === peek).map((c) => cellCard(c))}
             {nav(() => setStep('method'), () => { setPlaceIdx(0); setPlaced({}); setStep('place'); }, '確定，開始補藥', !cells.length)}
+            <details className="rounded-2xl border-2 border-gray-200 p-3" open={bagGroups.length > 0 && cells.some((c) => c.kind === 'bag')}>
+              <summary className="font-black text-gray-700 cursor-pointer">看全部 {cells.length} 格各放什麼（不用看也可以直接開始）</summary>
+              <div className="space-y-2 mt-2">{cells.map((c) => cellCard(c))}</div>
+            </details>
           </div>
         )}
 
@@ -4543,8 +4595,14 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
               <div className="text-lg font-bold">{s.each}{s.total ? `，${s.total}` : ''}</div>
             </div>
             {wifiN > 0 && serverMode && (
-              <div className={`rounded-xl px-3 py-2 text-sm font-bold ${guideOnline === false ? 'bg-amber-50 text-amber-800' : 'bg-blue-50 text-blue-800'}`}>
-                {guideOnline === false ? (o.wbox?.power === 'usb' ? '藥盒現在沒有連線，看不到藍燈；照下面的格子圖放就好' : '藥盒在省電睡覺：按一下藥盒的按鈕叫醒它，要放的格子就會亮藍燈（沒亮就照下面的格子圖放）') : '藥盒上要放的格子正在亮藍燈（約 10 秒內會亮），放好的格子亮淡綠'}
+              <div className={`rounded-xl px-3 py-2 text-sm font-bold ${boxLive && boxLive.seen && Date.now() - boxLive.seen < 25000 ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'}`}>
+                {(() => {
+                  const fresh = boxLive && boxLive.seen && Date.now() - boxLive.seen < 25000;
+                  if (fresh) return '✅ 藥盒已連線：要放的格子正在閃藍燈，放好的格子亮淡綠';
+                  if (boxLive && !boxLive.seen) return '⚠ 藥盒還沒連線過：確認藥盒已燒錄新版程式並用 USB 寫入設定';
+                  if (boxLive?.power !== 'usb') return '👆 藥盒在省電睡覺：按一下藥盒的黃色按鈕叫醒它，幾秒後要放的格子就會亮藍燈';
+                  return '⚠ 藥盒沒有連線：看藥盒螢幕是不是顯示 No WiFi，或拔插電源重開；藍燈沒亮也可以照下面的格子圖放';
+                })()}
               </div>
             )}
             <BoxOrGrid o={o} cells={cells} lit={s.cells} done={steps.filter((x) => placed[x.key]).flatMap((x) => x.cells).filter((n) => !s.cells.includes(n))} />
@@ -4582,7 +4640,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <label className="block"><span className="font-bold text-gray-700">下次回診或領藥日（選填）</span><input type="date" value={pickup} onChange={(e) => setPickup(e.target.value)} className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1" /></label>
             <label className="block"><span className="font-bold text-gray-700">補藥的人（會用 LINE 告訴其他家人）</span><input value={by} onChange={(e) => setBy(e.target.value)} placeholder="例如：小明" className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 mt-1" /></label>
             <div className="text-xs text-gray-500">LINE 通知只寫「誰補好藥、可以吃到幾月幾日」，不會寫藥名。</div>
-            {pendCount > 0 && <div className="text-sm font-bold text-purple-900 bg-purple-50 rounded-xl px-3 py-2">按下完成後，補藥時拍照匯入或修改的藥會一起存進「藥品設定」：{pend.add.length ? `新加入 ${pend.add.length} 種` : ''}{pend.add.length && Object.keys(pend.edit).length ? '、' : ''}{Object.keys(pend.edit).length ? `修改 ${Object.keys(pend.edit).length} 種` : ''}</div>}
+            {pendCount > 0 && <div className="text-sm font-bold text-purple-900 bg-purple-50 rounded-xl px-3 py-2">按下完成後，補藥時拍照匯入或修改的藥會一起存進「藥品設定」：{[pend.add.length && `新加入 ${pend.add.length} 種`, Object.keys(pend.edit).length && `修改 ${Object.keys(pend.edit).length} 種`, (pend.del || []).length && `刪除 ${pend.del.length} 種`].filter(Boolean).join('、')}</div>}
             {nav(() => setStep(noBox ? 'verify' : 'place'), finish, '完成，通知家人', false)}
           </div>
         )}
@@ -5355,6 +5413,8 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
   const [tag, setTag] = useState(saved.tag || (IS_SELF ? 'ME' : ''));
   // 供電方式：電池＝平常睡覺省電（到吃藥時間、每小時、按按鈕才醒來）；USB 插電＝一直亮著
   const [power, setPower] = useState(saved.power === 'usb' ? 'usb' : 'battery');
+  // 畫面怎麼排：true＝跟站在藥盒前面看到的一樣（第 1 排在最下面）；false＝第 1 排在最上面
+  const [front, setFront] = useState(saved.front !== false);
   const who = IS_SELF ? '我' : (data.settings.elderName || '長輩');
   const tagOk = /^[A-Z0-9]{1,6}$/.test(tag);
   const [pwd, setPwd] = useState('');   // Wi-Fi 密碼只留在這個畫面，不存進 App、不上傳
@@ -5372,8 +5432,8 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
   useEffect(() => {
     if (!onLayout) return;
     const okNow = map.valid && rows.length > 0 && /^[A-Z0-9]{1,6}$/.test(tag) && !cols.some((c, i) => cols.findIndex((x) => colKey(x) === colKey(c)) !== i);
-    onLayout(okNow ? { preset: Object.keys(BOX_PRESETS).find((k) => JSON.stringify(BOX_PRESETS[k].cols) === JSON.stringify(cols)) || 'custom', cols, rows, counts: countsStr, countsRev: revStr.trim(), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } : null);
-  }, [JSON.stringify([cols, rows, countsStr, revStr, gapN, off, tag, ssid, power, map.valid])]); // eslint-disable-line
+    onLayout(okNow ? { preset: Object.keys(BOX_PRESETS).find((k) => JSON.stringify(BOX_PRESETS[k].cols) === JSON.stringify(cols)) || 'custom', cols, rows, counts: countsStr, countsRev: revStr.trim(), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power, front } : null);
+  }, [JSON.stringify([cols, rows, countsStr, revStr, gapN, off, tag, ssid, power, front, map.valid])]); // eslint-disable-line
   const today = dateKey();
   const wdNow = new Date().getDay();
 
@@ -5399,7 +5459,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
     cols: cols.map((c) => ({ c: boxColCode(c), t: toMin(boxColTime(data.settings, c)) })),
   });
   const ready = map.valid && rows.length > 0 && tagOk && !dupCol;
-  const remember = () => update((d) => ({ ...d, settings: { ...d.settings, espBox: { preset, cols, rows, counts: countsStr, countsRev: revStr.trim(), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power } } }));
+  const remember = () => update((d) => ({ ...d, settings: { ...d.settings, espBox: { preset, cols, rows, counts: countsStr, countsRev: revStr.trim(), gap: gapN, off: map.cells.filter((c) => !c.on).map((c) => c.id), ssid: ssid.trim(), tag, power, front } } }));
 
   const saveCloud = async (newToken = false) => {
     if (!ready) return null;
@@ -5570,6 +5630,10 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
             ))}
           </div>
         </div>
+        <label className="flex items-start gap-2 text-sm cursor-pointer">
+          <input type="checkbox" className="mt-0.5 w-4 h-4" checked={front} onChange={(e) => setFront(e.target.checked)} />
+          <span><b>畫面照「站在藥盒前面」排</b>：第 1 排（{BOX_DAYS[rows[0] ?? 0]}）在最下面、靠近自己，跟實際藥盒一樣（只改畫面，不影響燈號）</span>
+        </label>
       </section>
 
       <section className="space-y-3">
@@ -5638,7 +5702,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
             <span className="text-blue-700 font-mono shrink-0">共 {map.total} 顆</span>
           </div>
           <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}>
-            {map.cells.map((c) => {
+            {(front ? [...map.cells].sort((a, b) => b.row - a.row || a.col - b.col) : map.cells).map((c) => {
               const col = cols[c.col];
               const has = colsWithMeds.has(c.col);
               const s = c.wday === wdNow && cloudCells ? st[c.id] : '';
@@ -5652,6 +5716,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
               );
             })}
           </div>
+          {front && <div className="text-center text-xs font-bold text-gray-500">↓ 藥盒前面（靠近自己、控制盒這邊）</div>}
           <div className="text-xs text-gray-500">走法：第 1 排從左到右，第 2 排從右到左（S 型），每排之間跳過 {gapN} 顆轉彎的燈。{rows.includes(wdNow) && cloudCells ? '今天那一排顯示藥盒現在的狀態。' : ''}</div>
         </section>
       )}
