@@ -5769,7 +5769,7 @@ const DEMO_STEPS_INFO = [
   ['R', '燈號巡禮', '一條燈條照 S 型走過每一格'],
   ['G', '補藥引導', '要放藥的格子亮藍燈，放好變綠'],
   ['A', '時間到提醒', '黃燈閃、響 15 秒：按藥盒按鈕或手機「我吃了」'],
-  ['B', '再提醒', '這次示範忘記吃（按了也不算）：20 秒後再響一次'],
+  ['B', '忘記吃', '響 5 秒沒人按 → 5 秒後第 2 次提醒 → 還是沒吃，5 秒後判定漏服'],
   ['M', '漏服通知', '變紅燈，這台電腦跳出漏服通知'],
   ['E', '示範結束', '藥盒回到真的狀態'],
 ];
@@ -5856,7 +5856,8 @@ const DemoElderScreen = ({ onClose }) => {
         {on && s === 'A' && (
           <>
             <div className="text-6xl animate-pulse">⏰</div>
-            <div className="text-5xl font-black text-amber-600">該吃藥了</div>
+            <div className="text-5xl font-black text-amber-600">{f.step === 'B' && f.ri === 2 ? '再提醒：該吃藥了' : '該吃藥了'}</div>
+            {f.step === 'B' && !f.ring && <div className="text-xl font-bold text-gray-500">{f.ev === 'miss' ? `還沒吃喔…（${f.cd} 秒後通知家人）` : `還沒吃喔…（${f.cd} 秒後再提醒）`}</div>}
             <div className="rounded-3xl bg-amber-50 border-4 border-amber-300 px-6 py-4 w-full max-w-md">
               <div className="text-2xl font-bold text-gray-700">{col ? colLongLabel(col) : ''}</div>
               <div className="text-4xl font-black text-gray-900 mt-1">{med}　1 顆</div>
@@ -5984,7 +5985,14 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
                   <button type="button" disabled={!!busy} onClick={() => act('press')} className="mt-1 text-xs underline text-amber-700">藥盒按鈕壞了？用電腦代按</button>
                 </div>
               )}
-              {f.step === 'B' && <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3 text-center text-lg font-black text-amber-800">🙅 這一步示範「忘記吃」：先不要按按鈕，約 1 分鐘後變紅燈、跳漏服通知</div>}
+              {f.step === 'B' && (
+                <div className={`rounded-xl border-2 p-3 text-center ${f.ev === 'ring' ? 'bg-amber-50 border-amber-300 text-amber-800' : f.ev === 'miss' ? 'bg-red-50 border-red-300 text-red-800' : 'bg-gray-50 border-gray-200 text-gray-700'}`}>
+                  <div className="text-xl font-black">{f.ev === 'ring' ? `🔔 第 ${f.ri} 次提醒：響 5 秒（還剩 ${f.cd} 秒）` : f.ev === 'miss' ? `⏳ 第 2 次也沒吃… ${f.cd} 秒後判定漏服` : `⏳ 沒人按… ${f.cd} 秒後第 2 次提醒`}</div>
+                  <div className="text-xs mt-1">這一步示範「忘記吃」：先不要按按鈕（按了也不算）</div>
+                  <div className="mt-2 flex justify-center gap-1">{[1, 2, 3].map((k) => <span key={k} className={`h-2 w-16 rounded-full ${k < (f.ev === 'miss' ? 3 : f.ri === 2 ? 2 : 1) ? 'bg-amber-400' : k === (f.ev === 'miss' ? 3 : f.ri === 2 ? 2 : 1) ? (f.ev === 'miss' ? 'bg-red-500' : 'bg-amber-400') + ' animate-pulse' : 'bg-gray-200'}`} />)}</div>
+                  <div className="mt-1 flex justify-center gap-1 text-xs text-gray-500"><span className="w-16">第 1 次</span><span className="w-16">第 2 次</span><span className="w-16">漏服</span></div>
+                </div>
+              )}
               {f.step === 'A' && !!f.took1 && <div className="rounded-xl bg-green-50 border-2 border-green-300 p-3 text-center text-lg font-black text-green-800">✅ 收到「吃了」：藥盒、手機同時變綠</div>}
               {missedShown && 'ME'.includes(f.step) && <div className="rounded-xl bg-red-600 p-4 text-center text-white"><div className="text-xl font-black">⚠ 漏服提醒（示範）</div><div className="text-sm">「{DEMO_MEDS[1]}」超過時間還沒吃，家屬馬上知道</div></div>}
               {f.paused ? <div className="text-center text-sm font-bold text-gray-500">⏸ 暫停中</div> : null}

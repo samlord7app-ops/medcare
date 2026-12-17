@@ -41,7 +41,7 @@
 #include <driver/rtc_io.h>
 #include <driver/gpio.h>
 
-#define FW_VERSION "8"
+#define FW_VERSION "9"
 
 // ---------- 1. 腳位（和試作版一樣） ----------
 #define LED_PIN     26          // 你的板子 IO16 不能用，燈條改接 IO26（跟你的 v2 一樣）
@@ -108,6 +108,7 @@ struct SrvState {                 // 伺服器最後一次回覆（存在 RTC �
   int16_t  ct[MAX_COLS];          // 每一欄今天最早可能的吃藥時間（分鐘）：睡覺時照這個醒來看一下
   uint8_t  nct;
   bool     demo;                  // 上課示範中（App 按了「一鍵自動播放」）
+  uint8_t  dri, dcd;              // 示範「忘記吃」：第幾次提醒、倒數秒數
   char     ds;                    // 示範到哪一步：W 等藥盒 R 燈號巡禮 G 補藥 A/B 吃藥 M 漏服 E 結束
 };
 
@@ -245,7 +246,9 @@ uint32_t nowEp() { return (uint32_t)time(nullptr); }
 bool     greenNow(int i) { return takenEp[i] && nowEp() - takenEp[i] < 10; }   // 剛按吃了：綠燈 10 秒
 int      demoIdx = -1;
 volatile bool demoPress = false;  // 上課示範時按了按鈕：送給伺服器（只算示範，不記到真的紀錄）
-uint32_t demoPressMs = 0;         // 示範時按下的時間（伺服器回覆前先讓燈變綠、停止響）
+uint32_t demoPressMs = 0;
+uint32_t demoRingUntil = 0;       // 示範：響到什麼時候（millis）
+uint32_t demoCdAt = 0;            // 示範：倒數是什麼時候拿到的         // 示範時按下的時間（伺服器回覆前先讓燈變綠、停止響）
 bool     tourDone = false;        // 離線示範：開機後第一次先跑燈號巡禮
 uint32_t beepUntil = 0;
 volatile bool netBusy = false;
@@ -412,6 +415,13 @@ void applySync(const String& body) {
   srv.guide = jNum(jGet(j, "gd"), 0) != 0;
   srv.demo = jNum(jGet(j, "dm"), 0) != 0;
   { char ds[4] = ""; jStr(jGet(j, "ds"), ds, sizeof(ds)); srv.ds = ds[0]; }
+  srv.dri = jNum(jGet(j, "ri"), 0);
+  srv.dcd = jNum(jGet(j, "cd"), 0);
+  if (srv.demo) {                                      // 示範要響：藥盒自己計時響滿（網路慢也不會中途停）
+    int rl = jNum(jGet(j, "rl"), 0);
+    demoRingUntil = rl > 0 ? millis() + rl * 1000UL : 0;
+    demoCdAt = millis();
+  }
   for (int k = 0; k < MAX_CELLS; k++) { srv.gBlue[k] = false; srv.gDone[k] = false; }
   for (const char* p = jArr(jGet(j, "gb")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gBlue[id] = true; }
   for (const char* p = jArr(jGet(j, "gg")); p; p = jNext(p)) { long id = jNum(p, -1); if (id >= 0 && id < MAX_CELLS) srv.gDone[id] = true; }
@@ -503,8 +513,8 @@ void netTask(void*) {
 bool online() { return srvAtMs && millis() - srvAtMs < ONLINE_MS; }
 // 補藥帶路模式：伺服器 20 秒內有說「正在補藥」才算（App 關掉、斷線就自動回到平常）
 bool guiding() { return srv.guide && srvAtMs && millis() - srvAtMs < 20000; }
-// 上課示範：伺服器 8 秒內有說「正在示範」才算（App 結束示範、斷線就自動回到真的狀態）
-bool demoOn() { return srv.demo && srvAtMs && millis() - srvAtMs < 8000; }
+// 上課示範：伺服器 15 秒內有說「正在示範」才算（App 結束示範、斷線就自動回到真的狀態）
+bool demoOn() { return srv.demo && srvAtMs && millis() - srvAtMs < 15000; }
 bool demoJustPressed() { return demoPressMs && millis() - demoPressMs < 4000; }
 bool syncedThisWake();
 bool srvToday(const tm& t) { return srv.ok && srv.yday == t.tm_yday && srv.wd == t.tm_wday; }
@@ -665,7 +675,7 @@ void updateRings(const tm& t) {
   }
 }
 bool ringingNow() {
-  if (demoOn()) return srv.ring && !demoJustPressed() && millis() - srvAtMs < 5000;   // 示範：照伺服器（響 15 秒、停一下、再響）
+  if (demoOn()) return demoRingUntil && (int32_t)(demoRingUntil - millis()) > 0 && !demoJustPressed();   // 示範：每一輪響滿 15 秒
   for (int i = 0; i < lay.n; i++) {
     if (states[i] != 'A' || ringRound[i] < 0) continue;
     // 在 App 按了「等一下（延後）」→ 只亮燈不響；示範和離線時照響
@@ -704,6 +714,12 @@ void renderLcd(bool timeOk, const tm& t) {
     if (srv.ds == 'W') snprintf(l2, sizeof(l2), "Demo starting..");
     else if (srv.ds == 'R') snprintf(l2, sizeof(l2), "LED map tour");
     else if (srv.ds == 'E') snprintf(l2, sizeof(l2), "Demo finished");
+    else if (srv.ds == 'B' && a >= 0) {                // 示範忘記吃：第幾次提醒、倒數
+      int left = max(0, (int)srv.dcd - (int)((millis() - demoCdAt) / 1000));
+      if (ringingNow()) snprintf(l2, sizeof(l2), "TAKE! %s %d/2", colName(lay.cells[a].col), srv.dri);
+      else if (srv.dri >= 2) snprintf(l2, sizeof(l2), "Missed in %ds", left);
+      else snprintf(l2, sizeof(l2), "Again in %ds", left);
+    }
     else if (a >= 0) snprintf(l2, sizeof(l2), "TAKE! %s", colName(lay.cells[a].col));
     else if (ms >= 0) snprintf(l2, sizeof(l2), "MISSED! %s", colName(lay.cells[ms].col));
     else if (tk >= 0) snprintf(l2, sizeof(l2), "Taken. Thanks!");
