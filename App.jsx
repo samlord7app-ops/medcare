@@ -5768,12 +5768,14 @@ const DEMO_STEPS_INFO = [
   ['W', '藥盒接上示範', '等藥盒來拿示範畫面（插電的藥盒 10 秒內）'],
   ['R', '燈號巡禮', '一條燈條照 S 型走過每一格'],
   ['G', '補藥引導', '要放藥的格子亮藍燈，放好變綠'],
-  ['A', '時間到提醒', '黃燈閃、響 15 秒：按藥盒按鈕或手機「我吃了」'],
+  ['A', '藥盒按吃了', '黃燈閃、響：按藥盒按鈕 → 手機同步顯示「已服用」'],
+  ['P', '手機按吃了', '黃燈閃、響：在手機按「我吃了」→ 藥盒停止響、變綠燈'],
   ['B', '忘記吃', '第 1 次提醒未服用 → 第 2 次未服用 → 第 3 次未服用'],
   ['M', '判定漏服', '變紅燈，這台電腦跳出漏服通知'],
   ['E', '示範結束', '藥盒回到真的狀態'],
 ];
-const DEMO_MEDS = ['維他命 C', '鈣片'];
+const DEMO_MEDS = ['維他命 C', '鈣片', '魚油'];   // [0] 按藥盒按鈕、[1] 示範忘記吃、[2] 手機按吃了
+const DEMO_APP_BUILD = '12/20-c';
 const demoNotify = async (title, body) => {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return false;
@@ -5838,7 +5840,7 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
   const [f, setF] = useState(first);
   const [layout, setLayout] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [rec, setRec] = useState({ d1: '', d2: '' });   // 這次示範的紀錄：維他命 C 已服用？鈣片漏服？
+  const [rec, setRec] = useState({ d1: '', d3: '', d2: '' });   // 這次示範的紀錄：維他命 C 已服用？鈣片漏服？
   const [ended, setEnded] = useState(false);
   const wasOn = useRef(false);
   const recId = useRef(0);
@@ -5858,7 +5860,7 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
     if (f.on) {
       const fresh = recId.current !== f.id;                // 新的一輪示範：紀錄重來
       recId.current = f.id;
-      setRec((r) => ({ d1: f.took1 ? 'taken' : fresh ? '' : r.d1, d2: 'ME'.includes(f.step) ? 'missed' : f.step === 'B' ? 'pending' : fresh ? '' : r.d2 }));
+      setRec((r) => ({ d1: f.took1 ? 'taken' : fresh ? '' : r.d1, d3: f.tookP ? 'taken' : fresh ? '' : r.d3, d2: 'ME'.includes(f.step) ? 'missed' : f.step === 'B' ? 'pending' : fresh ? '' : r.d2 }));
       wasOn.current = true;
       setEnded(false);
     } else if (wasOn.current) { setEnded(true); wasOn.current = false; }
@@ -5888,12 +5890,14 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
   const cellOf = (id) => (layout && id != null ? layout.cells[id] : null);
   const colOf = (cell) => (cell ? (layout.colDefs || [])[cell[1]] : null);
   const where = (id) => { const c = cellOf(id); const col = colOf(c); return c ? `${BOX_DAYS[c[0]]} ${col ? colLabel(col) : ''}` : ''; };
-  const c1 = f?.c1, c2 = f?.c2;
+  const c1 = f?.c1, c2 = f?.c2, cp = f?.cp;
   const s1 = on && c1 != null ? st[c1] : '';
+  const sp = on && cp != null ? st[cp] : '';
   const recCard = (rec.d1 || rec.d2) && (
     <div className="w-full max-w-md rounded-2xl border-2 border-gray-200 p-3 text-left space-y-1">
       <div className="text-sm font-bold text-gray-500">這次示範的紀錄</div>
       <div className="flex justify-between text-xl font-black"><span>{DEMO_MEDS[0]}</span><span className={rec.d1 === 'taken' ? 'text-green-700' : 'text-gray-400'}>{rec.d1 === 'taken' ? '✅ 已服用' : '還沒吃'}</span></div>
+      {rec.d3 && <div className="flex justify-between text-xl font-black"><span>{DEMO_MEDS[2]}</span><span className="text-green-700">✅ 已服用</span></div>}
       {rec.d2 && <div className="flex justify-between text-xl font-black"><span>{DEMO_MEDS[1]}</span><span className={rec.d2 === 'missed' ? 'text-red-700' : 'text-amber-600'}>{rec.d2 === 'missed' ? '⚠ 漏服' : '提醒中…'}</span></div>}
     </div>
   );
@@ -5915,10 +5919,23 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
               <div className="text-4xl font-black text-gray-900">{DEMO_MEDS[0]}　1 顆</div>
               <div className="text-lg text-gray-500 mt-1">藥盒：{where(c1)} 那一格（黃燈）</div>
             </div>
-            <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
+            <div className="w-full max-w-md rounded-3xl bg-gray-100 py-4 text-2xl font-black text-gray-700">👉 請按藥盒上的按鈕</div>
           </>
         )}
-        {on && f.step === 'A' && s1 === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">已服用</div><div className="text-xl text-gray-600">{DEMO_MEDS[0]}・藥盒也變綠燈了</div></>}
+        {on && f.step === 'A' && s1 === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">已服用</div><div className="text-xl text-gray-600">{DEMO_MEDS[0]}・在藥盒按的，手機同步收到</div></>}
+        {on && f.step === 'P' && sp === 'A' && (
+          <>
+            <div className="text-6xl animate-pulse">⏰</div>
+            <div className="text-5xl font-black text-amber-600">該吃藥了</div>
+            <div className="rounded-3xl bg-amber-50 border-4 border-amber-300 px-6 py-4 w-full max-w-md">
+              <div className="text-4xl font-black text-gray-900">{DEMO_MEDS[2]}　1 顆</div>
+              <div className="text-lg text-gray-500 mt-1">藥盒：{where(cp)} 那一格（黃燈）</div>
+            </div>
+            <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
+            <div className="text-base text-gray-500">這一次在手機按：藥盒會停止響、變綠燈</div>
+          </>
+        )}
+        {on && f.step === 'P' && sp === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">已服用</div><div className="text-xl text-gray-600">{DEMO_MEDS[2]}・藥盒停止響、變綠燈了</div></>}
         {on && f.step === 'B' && (
           <>
             <div className={`text-4xl font-black ${f.ev === 'ring' ? 'text-amber-600' : 'text-red-700'}`}>{f.ev === 'ring' ? (f.ri > 1 ? '再提醒：該吃藥了' : '該吃藥了') : `第 ${f.ri} 次提醒：未服用`}</div>
@@ -6034,11 +6051,11 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
     if (f.step === 'G') return (f.gb || []).includes(id) ? 'bg-blue-500 border-blue-600 text-white animate-pulse' : (f.gg || []).includes(id) ? 'bg-green-100 border-green-300 text-green-800' : '';
     return demoCellColor(st[id]);
   };
-  const label = (id) => (on && 'GABME'.includes(f.step) && (id === f.c1 || id === f.c2) ? (id === f.c1 ? DEMO_MEDS[0] : DEMO_MEDS[1]) : '');
+  const label = (id) => (on && 'GAPBME'.includes(f.step) ? (id === f.c1 ? DEMO_MEDS[0] : id === f.cp ? DEMO_MEDS[2] : id === f.c2 ? DEMO_MEDS[1] : '') : '');
   return (
     <div className={`${card} space-y-3`}>
       {elder && <DemoElderScreen onClose={() => setElder(false)} />}
-      <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">🎓 上課示範模式</h2>
+      <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">🎓 上課示範模式<span className="ml-auto text-xs font-normal text-gray-400">App {DEMO_APP_BUILD}・伺服器 {f?.build || '舊版'}</span></h2>
       <div className="text-sm text-gray-600 space-y-1">
         <p>藥盒用<b>假的藥單</b>（{DEMO_MEDS.join('、')}）跑一輪，大約 4 分鐘。示範時按的「吃了」<b>不會寫進真的服藥紀錄</b>；除了下面勾選的「示範漏服 LINE」（訊息會標明是示範），不會發任何通知；其他家人（例如爸爸）完全不受影響。</p>
         <p className="text-xs text-gray-500">示範中藥盒的燈暫停顯示真的狀態，手機的真實吃藥提醒照常；按「結束示範」或 15 分鐘後，藥盒馬上回到真的狀態。</p>
@@ -6078,10 +6095,18 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
               </ol>
               {f.step === 'A' && !f.took1 && (
                 <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3 text-center">
-                  <div className="text-lg font-black text-amber-800">👉 請按藥盒按鈕（或手機按「我吃了」）</div>
+                  <div className="text-lg font-black text-amber-800">👉 請按藥盒上的按鈕（看手機會同步顯示「已服用」）</div>
                   <button type="button" disabled={!!busy} onClick={() => act('press')} className="mt-1 text-xs underline text-amber-700">藥盒按鈕壞了？用電腦代按</button>
                 </div>
               )}
+              {f.step === 'P' && !f.tookP && (
+                <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3 text-center">
+                  <div className="text-lg font-black text-amber-800">📱 請在手機按「我吃了」（看藥盒：聲音停止、變綠燈）</div>
+                  <div className="text-xs text-amber-700">這一步藥盒按鈕不算，只看手機</div>
+                  <button type="button" disabled={!!busy} onClick={() => act('press')} className="mt-1 text-xs underline text-amber-700">手機沒開？用電腦代替手機按</button>
+                </div>
+              )}
+              {f.step === 'P' && !!f.tookP && <div className="rounded-xl bg-green-50 border-2 border-green-300 p-3 text-center text-lg font-black text-green-800">✅ 手機按了「我吃了」：藥盒停止響、變綠燈</div>}
               {f.step === 'B' && (
                 <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3 space-y-2">
                   <div className="text-center text-lg font-black text-amber-800">{f.ev === 'ring' ? `🔔 第 ${f.ri} 次提醒：該吃「${DEMO_MEDS[1]}」了` : `✗ 第 ${f.ri} 次提醒：未服用`}</div>

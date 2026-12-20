@@ -302,6 +302,11 @@ async function pushTo(T, role, payload, ttl = 3600) {
   return sent;
 }
 
+let lineLastErr = null;   // 最近一次 LINE API 失敗的原因（示範畫面顯示用）
+const lineErrText = (e) => !e ? '' : e.status === 429 ? 'LINE 本月免費訊息則數已用完（或傳太快），下個月才會恢復，或到 LINE 官方帳號後台升級方案'
+  : e.status === 401 ? 'LINE 金鑰（Channel access token）不對或過期，請到 Render 重新填'
+  : e.status === 400 || e.status === 403 ? `LINE 拒絕（${e.status}）：可能家屬封鎖了官方帳號，或官方帳號沒開 Messaging API`
+  : e.status === 0 ? `連不到 LINE：${e.text}` : `LINE 回覆錯誤 ${e.status}`;
 async function lineCall(apiPath, body) {
   if (!cfg.lineToken) return false;
   try {
@@ -311,16 +316,17 @@ async function lineCall(apiPath, body) {
       body: JSON.stringify(body),
     });
     if (apiPath.includes('/push')) countStat(r.ok ? 'line' : 'lineFail');
-    if (!r.ok) console.warn('LINE API 錯誤', r.status, await r.text());
+    if (!r.ok) { const t = await r.text(); lineLastErr = { status: r.status, text: t.slice(0, 200) }; console.warn('LINE API 錯誤', r.status, t); }
     return r.ok;
-  } catch (e) { console.warn('LINE 連線失敗', e.message); return false; }
+  } catch (e) { lineLastErr = { status: 0, text: e.message }; console.warn('LINE 連線失敗', e.message); return false; }
 }
 const quick = (labels) => ({ items: labels.map((l) => ({ type: 'action', action: { type: 'message', label: l, text: l } })) });
 const lineText = (text, quickLabels) => ({ type: 'text', text, ...(quickLabels ? { quickReply: quick(quickLabels) } : {}) });
+// 回傳「真的傳成功」的人數（LINE 拒絕的不算）
 async function lineTo(T, role, text, quickLabels) {
   const users = lineUsers.filter((u) => u.role === role && u.elderId === T.meta.id);
-  await Promise.all(users.map((u) => lineCall('/v2/bot/message/push', { to: u.userId, messages: [lineText(text, quickLabels)] })));
-  return users.length;
+  const ok = await Promise.all(users.map((u) => lineCall('/v2/bot/message/push', { to: u.userId, messages: [lineText(text, quickLabels)] })));
+  return ok.filter(Boolean).length;
 }
 const lineReply = (token, text, quickLabels) => lineCall('/v2/bot/message/reply', { replyToken: token, messages: [lineText(text, quickLabels)] });
 
@@ -1229,8 +1235,9 @@ function cleanBox(b) {
 // 只存在記憶體（不寫檔、不寫服藥紀錄、不發推播）：示範時藥盒照這裡亮，結束或 15 分鐘後自動回到真的狀態。
 // 每個人（每個家人）各自一份，所以示範「我」的藥盒，爸爸那邊完全不受影響。
 // 步驟：W 等藥盒接上 → R 燈號巡禮 → G 補藥帶路 → A 第一次吃藥（等人按）→ B 第二次吃藥（故意不吃）→ M 漏服 → E 結束
-const DEMO_STEPS = ['W', 'R', 'G', 'A', 'B', 'M', 'E'];
-const DEMO_LEN = { W: 20, R: 24, G: 42, A: 0, B: 30, M: 20, E: 8 };
+const DEMO_STEPS = ['W', 'R', 'G', 'A', 'P', 'B', 'M', 'E'];   // P＝手機按「我吃了」→ 藥盒停止響、變綠
+const DEMO_BUILD = '12/20-c';   // 示範功能版本（App 卡片上會顯示，用來確認 Render 已經是新版）
+const DEMO_LEN = { W: 20, R: 24, G: 42, A: 0, P: 0, B: 30, M: 20, E: 8 };
 const DEMO_ROUNDS = 3;   // 示範忘記吃：提醒 3 次（每次響 5 秒、等 5 秒）都沒吃 → 漏服   // 秒；A 一直等到有人按（按了 6 秒後往下）
 const DEMO_MAX_MS = 15 * 60000;
 function demoCells(box) {
@@ -1241,8 +1248,9 @@ function demoCells(box) {
   if (r < 0) r = 0;
   const rowCells = box.cells.map((c, i) => ({ c, i })).filter((x) => x.i >= r * ncol && x.i < (r + 1) * ncol && x.c[2]).map((x) => x.i);
   const any = box.cells.map((c, i) => (c[2] ? i : -1)).filter((i) => i >= 0);
-  const use = rowCells.length >= 2 ? rowCells : any;
-  return { row: r, guide: (rowCells.length ? rowCells : any).slice(0, 7), c1: use[0] ?? 0, c2: use[1] ?? use[0] ?? 0 };
+  const use = rowCells.length >= 3 ? rowCells : any;
+  // c1＝按藥盒按鈕那一格、cp＝手機按「我吃了」那一格、c2＝示範忘記吃那一格
+  return { row: r, guide: (rowCells.length ? rowCells : any).slice(0, 7), c1: use[0] ?? 0, cp: use[1] ?? use[0] ?? 0, c2: use[2] ?? use[1] ?? use[0] ?? 0 };
 }
 // 照時間往下走；回傳這一刻的畫面（藥盒、電腦、手機都看這個）
 function demoFrame(T) {
@@ -1258,6 +1266,7 @@ function demoFrame(T) {
     let endAt = null, to = DEMO_STEPS[DEMO_STEPS.indexOf(s) + 1];
     if (s === 'W') endAt = T.boxSeen > D.start ? Math.min(T.boxSeen, D.stepAt + DEMO_LEN.W * 1000) : D.stepAt + DEMO_LEN.W * 1000;
     else if (s === 'A') endAt = D.took1 ? D.took1 + 6000 : null;
+    else if (s === 'P') endAt = D.tookP ? D.tookP + 6000 : null;
     else if (s === 'B' && D.took2) { endAt = D.took2 + 6000; to = 'E'; }
     else endAt = D.stepAt + DEMO_LEN[s] * 1000;
     if (endAt === null || now < endAt) break;
@@ -1270,18 +1279,27 @@ function demoFrame(T) {
     if (!cfg.lineToken) D.lineErr = 'LINE 官方帳號還沒設定（Render 的 LINE 金鑰）';
     else {
       const txt = `【上課示範】⚠ 漏服提醒：示範藥盒「鈣片」提醒 3 次都沒吃，判定漏服。\n（這是上課示範，不是真的漏服）`;
-      lineTo(T, 'family', txt).then((n) => { D.lineN = n; if (!n) D.lineErr = '這個人名下還沒有綁定家屬 LINE'; console.log(`示範 LINE ${label(T)}：傳給 ${n} 位家屬`); }).catch((e) => { D.lineErr = e.message; });
+      const want = lineUsers.filter((u) => u.role === 'family' && u.elderId === T.meta.id).length;
+      lineLastErr = null;
+      lineTo(T, 'family', txt).then((n) => {
+        D.lineN = n;
+        if (!want) D.lineErr = '這個人名下還沒有綁定家屬 LINE';
+        else if (n < want) D.lineErr = `${want} 位家屬只成功 ${n} 位：${lineErrText(lineLastErr)}`;
+        console.log(`示範 LINE ${label(T)}：家屬 ${want} 位，成功 ${n} 位${D.lineErr ? `（${D.lineErr}）` : ''}`);
+      }).catch((e) => { D.lineErr = e.message; });
     }
   }
   const e = Math.max(0, el());
   const n = box.cells.length;
   const st = Array(n).fill('E');
   let ring = 0;
-  const f = { on: 1, id: D.start, line: D.line ? 1 : 0, lineSent: D.lineAt ? 1 : 0, lineN: D.lineN ?? null, lineErr: D.lineErr || '', step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
+  const f = { on: 1, id: D.start, line: D.line ? 1 : 0, lineSent: D.lineAt ? 1 : 0, lineN: D.lineN ?? null, lineErr: D.lineErr || '', step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, cp: D.cp, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, tookP: D.tookP ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
   if (D.step === 'G') { f.gb = D.guide.slice(Math.floor(e / 6), Math.floor(e / 6) + 1); f.gg = D.guide.slice(0, Math.floor(e / 6)); }
-  if ('ABME'.includes(D.step)) st[D.c1] = D.took1 ? 'T' : D.step === 'A' ? 'A' : 'M';
+  if ('APBME'.includes(D.step)) st[D.c1] = D.took1 ? 'T' : D.step === 'A' ? 'A' : 'M';
+  if ('PBME'.includes(D.step) && D.cp !== D.c1) st[D.cp] = D.tookP ? 'T' : D.step === 'P' ? 'A' : 'M';
   let rl = 0;                                                            // 這一輪還要響幾秒（藥盒自己計時響滿，不怕網路慢）
   if (D.step === 'A' && !D.took1) { ring = e % 30 < 15 ? 1 : 0; rl = ring ? 15 - (e % 30) : 0; }   // 響 15 秒、停 15 秒，一直到有人按
+  if (D.step === 'P' && !D.tookP) { ring = e % 30 < 15 ? 1 : 0; rl = ring ? 15 - (e % 30) : 0; }   // 等手機按「我吃了」：按了藥盒馬上停
   if (D.step === 'B') {
     // 示範忘記吃：第 1 次提醒響 5 秒 → 5 秒沒吃（第 1 次未服用）→ 第 2 次 … → 第 3 次未服用 → 30 秒漏服
     st[D.c2] = 'A';
@@ -1302,12 +1320,14 @@ function demoFrame(T) {
   return f;
 }
 function demoGo(D, step, stepAt) { D.step = step; D.stepAt = stepAt ?? Date.now(); }
-function demoPress(T) {
+// src：'box'＝藥盒按鈕；'app'＝手機／電腦按「我吃了」
+function demoPress(T, src = 'box') {
   const D = T.boxDemo;
   if (!D || D.paused) return 0;
   demoFrame(T);
   if (!T.boxDemo) return 0;
   if (D.step === 'A' && !D.took1) { D.took1 = Date.now(); return 1; }
+  if (D.step === 'P' && !D.tookP && src === 'app') { D.tookP = Date.now(); return 1; }   // 這一步示範「手機按」：藥盒按鈕不算
   // B（再提醒）是示範「忘記吃」：這一步按了不算，一定會走到紅燈和漏服通知
   return 0;
 }
@@ -1317,15 +1337,15 @@ function demoAct(T, act, opt = {}) {
   const now = Date.now();
   if (act === 'start') {
     const dc = demoCells(box);
-    T.boxDemo = { start: now, step: 'W', stepAt: now, paused: 0, took1: 0, took2: 0, line: !!opt.line, ...dc };
+    T.boxDemo = { start: now, step: 'W', stepAt: now, paused: 0, took1: 0, tookP: 0, took2: 0, line: !!opt.line, ...dc };
     return {};
   }
   const D = T.boxDemo;
   if (!D) return {};
   if (act === 'stop') { T.boxDemo = null; return {}; }
   if (act === 'pause' && !D.paused) D.paused = now;
-  if (act === 'resume' && D.paused) { const p = now - D.paused; D.stepAt += p; if (D.took1) D.took1 += p; if (D.took2) D.took2 += p; D.start += p; D.paused = 0; }
-  if (act === 'press') demoPress(T);
+  if (act === 'resume' && D.paused) { const p = now - D.paused; D.stepAt += p; if (D.took1) D.took1 += p; if (D.tookP) D.tookP += p; if (D.took2) D.took2 += p; D.start += p; D.paused = 0; }
+  if (act === 'press') demoPress(T, 'app');
   if (act === 'next') {
     demoFrame(T);
     if (!T.boxDemo) return {};
@@ -1447,7 +1467,7 @@ async function handleBoxDevice(req, res, p, url) {
     took = body.demo ? demoPress(T) : 0;
     if (cells && demoOn(T) && !(Number(T.boxFw) >= 8)) {
       // 舊版藥盒程式不知道在示範：它按的如果是示範那兩格，當成示範，不記到真的服藥紀錄
-      const ds = new Set([T.boxDemo.c1, T.boxDemo.c2]);
+      const ds = new Set([T.boxDemo.c1, T.boxDemo.cp, T.boxDemo.c2]);
       if (cells.some((c) => ds.has(c))) took += demoPress(T);
       cells = cells.filter((c) => !ds.has(c));
     }
@@ -1919,7 +1939,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, online: !!T.boxSeen && Date.now() - T.boxSeen < 60000 });
     }
     // 上課示範：GET 看現在示範到哪；PUT { act: start | pause | resume | next | stop | press }
-    const demoLineInfo = () => ({ lineReady: !!cfg.lineToken, lineFamily: lineUsers.filter((u) => u.role === 'family' && u.elderId === T.meta.id).length });
+    const demoLineInfo = () => ({ build: DEMO_BUILD, lineReady: !!cfg.lineToken, lineFamily: lineUsers.filter((u) => u.role === 'family' && u.elderId === T.meta.id).length });
     if (p === '/api/box/demo' && req.method === 'GET') return send(res, 200, { ...demoFrame(T), seen: T.boxSeen || 0, fw: T.boxFw || '', ...demoLineInfo() });
     if (p === '/api/box/demo' && req.method === 'PUT') {
       const body = await readJsonBody(req);
