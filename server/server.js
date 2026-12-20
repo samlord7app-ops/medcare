@@ -1264,11 +1264,20 @@ function demoFrame(T) {
     if (s === 'E') { T.boxDemo = null; return { on: 0, ended: 'done' }; }
     demoGo(D, to, endAt);
   }
+  // 判定漏服：有開「示範也傳 LINE」→ 傳一次給這個人名下的家屬 LINE（標明是示範；其他家人不會收到）
+  if (D.step === 'M' && D.line && !D.lineAt) {
+    D.lineAt = now;
+    if (!cfg.lineToken) D.lineErr = 'LINE 官方帳號還沒設定（Render 的 LINE 金鑰）';
+    else {
+      const txt = `【上課示範】⚠ 漏服提醒：示範藥盒「鈣片」提醒 3 次都沒吃，判定漏服。\n（這是上課示範，不是真的漏服）`;
+      lineTo(T, 'family', txt).then((n) => { D.lineN = n; if (!n) D.lineErr = '這個人名下還沒有綁定家屬 LINE'; console.log(`示範 LINE ${label(T)}：傳給 ${n} 位家屬`); }).catch((e) => { D.lineErr = e.message; });
+    }
+  }
   const e = Math.max(0, el());
   const n = box.cells.length;
   const st = Array(n).fill('E');
   let ring = 0;
-  const f = { on: 1, id: D.start, step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
+  const f = { on: 1, id: D.start, line: D.line ? 1 : 0, lineSent: D.lineAt ? 1 : 0, lineN: D.lineN ?? null, lineErr: D.lineErr || '', step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
   if (D.step === 'G') { f.gb = D.guide.slice(Math.floor(e / 6), Math.floor(e / 6) + 1); f.gg = D.guide.slice(0, Math.floor(e / 6)); }
   if ('ABME'.includes(D.step)) st[D.c1] = D.took1 ? 'T' : D.step === 'A' ? 'A' : 'M';
   let rl = 0;                                                            // 這一輪還要響幾秒（藥盒自己計時響滿，不怕網路慢）
@@ -1302,13 +1311,13 @@ function demoPress(T) {
   // B（再提醒）是示範「忘記吃」：這一步按了不算，一定會走到紅燈和漏服通知
   return 0;
 }
-function demoAct(T, act) {
+function demoAct(T, act, opt = {}) {
   const box = T.box?.layout;
   if (!box) return { error: '還沒設定藥盒' };
   const now = Date.now();
   if (act === 'start') {
     const dc = demoCells(box);
-    T.boxDemo = { start: now, step: 'W', stepAt: now, paused: 0, took1: 0, took2: 0, ...dc };
+    T.boxDemo = { start: now, step: 'W', stepAt: now, paused: 0, took1: 0, took2: 0, line: !!opt.line, ...dc };
     return {};
   }
   const D = T.boxDemo;
@@ -1910,14 +1919,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, online: !!T.boxSeen && Date.now() - T.boxSeen < 60000 });
     }
     // 上課示範：GET 看現在示範到哪；PUT { act: start | pause | resume | next | stop | press }
-    if (p === '/api/box/demo' && req.method === 'GET') return send(res, 200, { ...demoFrame(T), seen: T.boxSeen || 0, fw: T.boxFw || '' });
+    const demoLineInfo = () => ({ lineReady: !!cfg.lineToken, lineFamily: lineUsers.filter((u) => u.role === 'family' && u.elderId === T.meta.id).length });
+    if (p === '/api/box/demo' && req.method === 'GET') return send(res, 200, { ...demoFrame(T), seen: T.boxSeen || 0, fw: T.boxFw || '', ...demoLineInfo() });
     if (p === '/api/box/demo' && req.method === 'PUT') {
       const body = await readJsonBody(req);
       const act = String(body.act || '');
       if (!['start', 'pause', 'resume', 'next', 'stop', 'press'].includes(act)) return send(res, 400, { error: 'bad act' });
-      const r = demoAct(T, act);
+      const r = demoAct(T, act, { line: !!body.line });
       if (r.error) return send(res, 400, r);
-      return send(res, 200, { ...demoFrame(T), seen: T.boxSeen || 0, fw: T.boxFw || '' });
+      return send(res, 200, { ...demoFrame(T), seen: T.boxSeen || 0, fw: T.boxFw || '', ...demoLineInfo() });
     }
     if (p === '/api/box' && req.method === 'DELETE') {
       if (T.box?.token) byBox.delete(T.box.token);

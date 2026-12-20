@@ -5969,6 +5969,9 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
   const [busy, setBusy] = useState('');
   const [perm, setPerm] = useState(() => ('Notification' in window ? Notification.permission : 'unsupported'));
   const [missedShown, setMissedShown] = useState(false);
+  // 判定漏服時也傳 LINE 給家屬（記在這台；每次示範、每個家屬算 1 則 LINE 訊息額度）
+  const [sendLine, setSendLine] = useState(() => { try { return localStorage.getItem('mc-demo-line') !== '0'; } catch (e) { return true; } });
+  const toggleLine = (v) => { setSendLine(v); try { localStorage.setItem('mc-demo-line', v ? '1' : '0'); } catch (e) {} };
   const [tour, setTour] = useState(0);
   const lastStep = useRef('');
   const front = data.settings.espBox?.front !== false;
@@ -6004,7 +6007,7 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
     setBusy(a);
     try {
       if (a === 'start' && perm === 'default' && 'Notification' in window) { try { setPerm(await Notification.requestPermission()); } catch (e) {} }
-      const r = await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: a }) });
+      const r = await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: a, ...(a === 'start' ? { line: sendLine && !!f?.lineReady && f?.lineFamily > 0 } : {}) }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || '失敗');
       setF(j);
@@ -6037,7 +6040,7 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
       {elder && <DemoElderScreen onClose={() => setElder(false)} />}
       <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">🎓 上課示範模式</h2>
       <div className="text-sm text-gray-600 space-y-1">
-        <p>藥盒用<b>假的藥單</b>（{DEMO_MEDS.join('、')}）跑一輪，大約 4 分鐘。示範時按的「吃了」<b>不會寫進真的服藥紀錄</b>，也不會發通知給其他家人；其他家人（例如爸爸）的提醒完全不受影響。</p>
+        <p>藥盒用<b>假的藥單</b>（{DEMO_MEDS.join('、')}）跑一輪，大約 4 分鐘。示範時按的「吃了」<b>不會寫進真的服藥紀錄</b>；除了下面勾選的「示範漏服 LINE」（訊息會標明是示範），不會發任何通知；其他家人（例如爸爸）完全不受影響。</p>
         <p className="text-xs text-gray-500">示範中藥盒的燈暫停顯示真的狀態，手機的真實吃藥提醒照常；按「結束示範」或 15 分鐘後，藥盒馬上回到真的狀態。</p>
       </div>
       {!layout ? <div className="rounded-xl bg-gray-50 p-3 text-sm font-bold text-gray-600">先在上面設定藥盒並按「同步到雲端」，才能示範。</div> : (
@@ -6049,6 +6052,15 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
               {layout.power !== 'usb' && <div className="rounded-lg px-3 py-2 bg-amber-50 text-amber-800">建議上課前把供電方式改成「USB 插電」（省電模式會睡覺，示範前要先按一下按鈕叫醒）</div>}
               {realSt.includes('A') && <div className="rounded-lg px-3 py-2 font-bold bg-red-50 text-red-800">⚠ 現在有真的該吃的藥：先吃完、按掉，再開始示範</div>}
               {soon && <div className="rounded-lg px-3 py-2 font-bold bg-red-50 text-red-800">⚠ {nx} 就要吃真的藥了，等吃完再示範比較好</div>}
+              <label className={`flex items-start gap-2 rounded-lg px-3 py-2 ${f?.lineReady && f?.lineFamily > 0 ? 'bg-green-50 text-green-900' : 'bg-gray-50 text-gray-600'}`}>
+                <input type="checkbox" className="mt-1 w-5 h-5" disabled={!f?.lineReady || !(f?.lineFamily > 0)} checked={sendLine && !!f?.lineReady && f?.lineFamily > 0} onChange={(e) => toggleLine(e.target.checked)} />
+                <span>
+                  <b>判定漏服時，也傳 LINE 給家屬</b>
+                  {!f?.lineReady ? <span className="block text-xs">LINE 官方帳號還沒設定（Render 要先填 LINE 金鑰），這次只會在電腦跳通知。</span>
+                    : !(f?.lineFamily > 0) ? <span className="block text-xs">這個人名下還沒有綁定家屬 LINE：到「家人和裝置 → LINE 綁定」把你的 LINE 綁成家屬（綁定碼不要投影出來）。</span>
+                      : <span className="block text-xs">會傳給這個人名下 {f.lineFamily} 個家屬 LINE（訊息標明「上課示範」）；每次示範每人算 1 則，免費方案每月 200 則，排練時可以先關掉。</span>}
+                </span>
+              </label>
               <div className={`rounded-lg px-3 py-2 ${perm === 'granted' ? 'bg-green-50 text-green-800' : 'bg-gray-50 text-gray-600'}`}>
                 {perm === 'granted' ? '✅ 這台可以跳通知（漏服那一步會跳出來）' : perm === 'denied' ? '這台的瀏覽器擋了通知：漏服那一步只會在畫面上顯示（要跳通知：網址列左邊的鎖頭 → 通知 → 允許）' : perm === 'unsupported' ? '這個瀏覽器不能跳通知：漏服那一步只會在畫面上顯示' : <>按「一鍵自動播放」時會問要不要允許通知（選允許，漏服那一步會跳出來）。另外要關掉 Windows 的「勿擾／專注模式」。</>}
               </div>
@@ -6080,6 +6092,7 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
               {f.step === 'A' && !!f.took1 && <div className="rounded-xl bg-green-50 border-2 border-green-300 p-3 text-center text-lg font-black text-green-800">✅ 收到「吃了」：藥盒、手機同時變綠</div>}
               {missedShown && 'ME'.includes(f.step) && <div className="rounded-xl bg-red-600 p-4 text-center text-white"><div className="text-xl font-black">⚠ 漏服提醒（示範）</div><div className="text-sm">「{DEMO_MEDS[1]}」提醒 3 次都沒吃，判定漏服，家屬馬上知道</div></div>}
               {f.step === 'M' && <DemoRounds f={f} missed />}
+              {'ME'.includes(f.step) && f.line ? <div className={`rounded-xl px-3 py-2 text-center font-bold ${f.lineErr ? 'bg-amber-50 text-amber-800' : 'bg-green-50 text-green-800'}`}>{f.lineErr ? `LINE 沒傳出去：${f.lineErr}` : f.lineN == null ? '📩 正在傳 LINE 給家屬…' : `📩 已傳 LINE 給 ${f.lineN} 位家屬`}</div> : null}
               {f.paused ? <div className="text-center text-sm font-bold text-gray-500">⏸ 暫停中</div> : null}
             </div>
           )}
