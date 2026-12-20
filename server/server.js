@@ -69,8 +69,12 @@ const cfg = {
   operatorContact: (process.env.OPERATOR_CONTACT || '').trim() || 'LINE 官方帳號「用藥小幫手」留言',
   // 處方箋 AI 辨識（選配）：金鑰只放在伺服器，不會出現在網頁裡
   geminiKey: process.env.GEMINI_API_KEY || fileCfg.geminiKey || '',
-  // 藥品辨識服務（拍處方箋／藥袋）：預設用 drug-info-agent；設 VISION_URL=off 關掉，改用 Gemini
-  visionUrl: (() => { const v = String(process.env.VISION_URL ?? fileCfg.visionUrl ?? 'https://drug-info-agent.onrender.com/vision').trim(); return /^(off|none)$/i.test(v) ? '' : v; })(),
+  // 藥品辨識服務（拍處方箋／藥袋）：預設用 drug-info-agent 的 /api/analyze（/vision 只是它的網頁畫面，不收照片）；設 VISION_URL=off 關掉，改用 Gemini
+  visionUrl: (() => {
+    const v = String(process.env.VISION_URL ?? fileCfg.visionUrl ?? 'https://drug-info-agent.onrender.com/api/analyze').trim();
+    if (/^(off|none)$/i.test(v)) return '';
+    return v.replace(/\/vision\/?$/, '/api/analyze');   // 以前設成 …/vision 的，自動改成收照片的 /api/analyze
+  })(),
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3-flash-preview',
   geminiApi: process.env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com',
 };
@@ -836,7 +840,7 @@ async function parsePrescriptionAI(imageB64, mime) {
 const pickStr = (o, keys, n = 200) => {
   for (const k of keys) {
     const v = o?.[k];
-    if (v === undefined || v === null || v === '') continue;
+    if (v === undefined || v === null || v === '' || v === '-') continue;
     const t = Array.isArray(v) ? v.map((x) => (typeof x === 'object' ? Object.values(x || {}).join(' ') : x)).join('、') : typeof v === 'object' ? Object.values(v).filter((x) => typeof x === 'string' || typeof x === 'number').join(' ') : String(v);
     if (t.trim()) return t.trim().slice(0, n);
   }
@@ -847,24 +851,29 @@ function normVisionResult(j) {
   const root = unwrap(j?.data) || unwrap(j?.result) || unwrap(j?.output) || j;
   const cands = [root, j].flatMap((o) => (Array.isArray(o) ? [o] : o ? [o.medications, o.meds, o.drugs, o.items, o.results, o.medicines, o.drug_list, o.drugList, o.prescriptions, o.data] : []));
   const list = cands.find(Array.isArray) || [];
+  // drug-info-agent 查不到時會填的預設字，不當成資料
+  const PLACEHOLDER = /^(依醫師處方使用|詳見藥袋標示|依醫囑|-|未命名藥品)$/;
+  const real = (t) => (PLACEHOLDER.test(String(t || '').trim()) ? '' : t);
+  // 外觀：只取文字（顏色、形狀、刻字），不要網址
+  const lookOf = (a) => (a && typeof a === 'object' ? Object.entries(a).filter(([k, v]) => (typeof v === 'string' || typeof v === 'number') && !/url|image|img|src/i.test(k) && !/^https?:/i.test(String(v))).map(([, v]) => String(v).trim()).filter(Boolean).join(' ').slice(0, 120) : '');
   const meds = list.filter((m) => m && typeof m === 'object').slice(0, 20).map((m) => {
-    const name = pickStr(m, ['name', 'drug_name', 'drugName', 'name_zh', 'nameZh', 'zh_name', 'chinese_name', '藥名', '品名', '藥品名稱', '商品名', 'brand_name', 'brandName', 'name_en', 'english_name', 'en_name'], 80);
-    const usage = pickStr(m, ['usage', 'usageEvidence', 'directions', 'sig', 'instruction', 'instructions', '用法', '用法用量', 'how_to_take', 'administration', 'dosage_instructions'], 200);
-    const dose = pickStr(m, ['dose', 'dosage', 'per_dose', 'perDose', '劑量', '每次', '每次用量', 'amount'], 40);
-    const freq = pickStr(m, ['frequency', 'freq', '頻次', '頻率', '次數', 'times_per_day'], 40);
-    const meal = pickStr(m, ['meal', 'timing', 'meal_timing', '服用時間', '飯前飯後', 'when'], 40);
-    const days = pickStr(m, ['days', 'duration', '天數', '日數', 'days_supply', 'total_days'], 40);
+    const name = pickStr(m, ['drug_name_zh', 'drug_name_en', 'name', 'drug_name', 'drugName', 'name_zh', 'nameZh', 'zh_name', 'chinese_name', '藥名', '品名', '藥品名稱', '商品名', 'brand_name', 'brandName', 'name_en', 'english_name', 'en_name'], 80);
+    const usage = pickStr(m, ['raw_instruction', 'usage', 'usageEvidence', 'directions', 'sig', 'instruction', 'instructions', '用法', '用法用量', 'how_to_take', 'administration', 'dosage_instructions'], 200);
+    const dose = pickStr(m, ['dosage_per_time', 'dose', 'dosage', 'per_dose', 'perDose', '劑量', '每次', '每次用量', 'amount'], 40);
+    const freq = pickStr(m, ['frequency_code', 'frequency_text', 'frequency', 'freq', '頻次', '頻率', '次數', 'times_per_day'], 40);
+    const meal = pickStr(m, ['timing_text', 'meal', 'timing', 'meal_timing', '服用時間', '飯前飯後', 'when'], 40);
+    const days = pickStr(m, ['duration_days', 'days', 'duration', '天數', '日數', 'days_supply', 'total_days'], 40);
     return {
       source: 'vision', name,
-      nameEvidence: pickStr(m, ['nameEvidence', 'raw_name', 'original_name', 'raw'], 120) || name,
+      nameEvidence: pickStr(m, ['nameEvidence', 'raw_name', 'original_name', 'raw', 'raw_instruction'], 120) || name,
       usageEvidence: [usage, ...[dose, freq, meal].filter((x) => x && !usage.includes(x))].filter(Boolean).join(' ').slice(0, 240),
       daysEvidence: days, dose, freqText: freq, mealText: meal,
-      quantityEvidence: pickStr(m, ['quantity', 'qty', 'total', 'total_quantity', 'totalQuantity', 'amount_total', '總量', '數量'], 40),
-      notes: pickStr(m, ['notes', 'note', 'precautions', 'precaution', 'cautions', 'caution', 'warnings', 'warning', 'attention', 'side_effects', 'sideEffects', '注意事項', '警語', '副作用'], 300),
-      look: pickStr(m, ['appearance', 'look', 'shape_color', 'shapeColor', '外觀', 'imprint', 'description'], 120),
-      ingredient: pickStr(m, ['ingredient', 'ingredients', 'generic_name', 'genericName', '成分', '主成分', '學名'], 120),
-      licenseNo: pickStr(m, ['license', 'licenseNo', 'license_no', 'permit', 'permit_no', '許可證字號'], 40),
-      indication: pickStr(m, ['indication', 'indications', 'purpose', 'use', '適應症', '用途'], 160),
+      quantityEvidence: pickStr(m, ['total_quantity', 'quantity', 'qty', 'total', 'totalQuantity', 'amount_total', '總量', '數量'], 40),
+      notes: real(pickStr(m, ['notes', 'note', 'precautions', 'precaution', 'cautions', 'caution', 'warnings', 'warning', 'attention', 'side_effects', 'sideEffects', '注意事項', '警語', '副作用'], 300)),
+      look: lookOf(m.appearance) || pickStr(m, ['look', 'shape_color', 'shapeColor', '外觀', 'imprint', 'description'], 120),
+      ingredient: real(pickStr(m, ['ingredient', 'ingredients', 'generic_name', 'genericName', '成分', '主成分', '學名'], 120)),
+      licenseNo: pickStr(m, ['lic_id', 'license', 'licenseNo', 'license_no', 'permit', 'permit_no', '許可證字號'], 40),
+      indication: real(pickStr(m, ['indication', 'indications', 'purpose', 'use', '適應症', '用途'], 160)),
     };
   }).filter((m) => m.name);
   const rawText = typeof root?.raw_text === 'string' ? root.raw_text : typeof root?.text === 'string' ? root.text : typeof root?.ocr_text === 'string' ? root.ocr_text : '';
@@ -906,6 +915,19 @@ async function parseVision(imageB64, mime) {
     throw new Error(`${hint || '藥品辨識服務錯誤'}（${r.status}${why ? `：${String(typeof why === 'string' ? why : JSON.stringify(why)).slice(0, 80)}` : ''}）`);
   }
   if (!j) throw new Error(`藥品辨識服務回傳的不是 JSON：${t.slice(0, 80)}`);
+  // 對方自己讀不出照片上的字（need_client_ocr）：有 Google 雲端辨識就先把字讀出來，只送文字過去請它判讀
+  if (j.ok === false && j.need_client_ocr && googleocr.ready()) {
+    try {
+      const g = await googleocr.recognize(imageB64, mime);
+      const text = String(g?.text || g || '').trim();
+      if (text) {
+        const r2 = await fetch(cfg.visionUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ ocr_text: text }), signal: AbortSignal.timeout(90000) });
+        const j2 = await r2.json().catch(() => null);
+        if (r2.ok && j2 && j2.ok !== false) { const out2 = normVisionResult(j2); if (out2.medications.length) return out2; }
+      }
+    } catch (e) { console.warn('藥品辨識服務（送文字）失敗', e.message); }
+  }
+  if (j.ok === false) throw new Error(`藥品辨識服務：${String(j.error || '辨識不出來').slice(0, 80)}`);   // 交給下一個方法（Gemini）
   const out = normVisionResult(j);
   if (!out.medications.length) console.warn('藥品辨識服務沒有回傳藥品，原始回應開頭：', t.slice(0, 300));
   return out;
