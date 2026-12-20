@@ -5769,8 +5769,8 @@ const DEMO_STEPS_INFO = [
   ['R', '燈號巡禮', '一條燈條照 S 型走過每一格'],
   ['G', '補藥引導', '要放藥的格子亮藍燈，放好變綠'],
   ['A', '時間到提醒', '黃燈閃、響 15 秒：按藥盒按鈕或手機「我吃了」'],
-  ['B', '忘記吃', '響 5 秒沒人按 → 5 秒後第 2 次提醒 → 還是沒吃，5 秒後判定漏服'],
-  ['M', '漏服通知', '變紅燈，這台電腦跳出漏服通知'],
+  ['B', '忘記吃', '第 1 次提醒未服用 → 第 2 次未服用 → 第 3 次未服用'],
+  ['M', '判定漏服', '變紅燈，這台電腦跳出漏服通知'],
   ['E', '示範結束', '藥盒回到真的狀態'],
 ];
 const DEMO_MEDS = ['維他命 C', '鈣片'];
@@ -5808,11 +5808,40 @@ const DemoBoxGrid = ({ layout, front, color, label }) => {
 };
 const demoCellColor = (s) => ({ A: 'bg-amber-400 border-amber-500 text-white animate-pulse', T: 'bg-green-500 border-green-600 text-white', M: 'bg-red-500 border-red-600 text-white' }[s] || '');
 
-// 手機：長輩大字示範畫面（全螢幕）
-const DemoElderScreen = ({ onClose }) => {
-  const [f, setF] = useState(null);
+// 示範「忘記吃」：第 1 次提醒 → 未服用 → 第 2 次 → 未服用 → 第 3 次 → 未服用 → 漏服（一步一步列出來）
+const DemoRounds = ({ f, missed, big }) => {
+  const rn = f?.rn || 3;
+  const ri = missed ? rn : f?.ri || 1;
+  const ev = missed ? 'wait' : f?.ev || 'ring';
+  const sz = big ? 'text-xl py-2' : 'text-sm py-1';
+  return (
+    <ol className="w-full space-y-1 text-left">
+      {Array.from({ length: rn }, (_, i) => i + 1).map((k) => {
+        const done = k < ri || (k === ri && ev === 'wait');
+        const now = k === ri && !missed;
+        return (
+          <li key={k} className={`flex items-center justify-between rounded-lg px-3 font-bold ${sz} ${now && ev === 'ring' ? 'bg-amber-400 text-white animate-pulse' : done ? 'bg-red-50 text-red-700' : 'bg-gray-50 text-gray-400'}`}>
+            <span>{now && ev === 'ring' ? `🔔 第 ${k} 次提醒（響 5 秒）` : done ? `✗ 第 ${k} 次提醒：未服用` : `第 ${k} 次提醒`}</span>
+            {now && <span className="font-black">{f.cd} 秒</span>}
+          </li>
+        );
+      })}
+      <li className={`flex items-center justify-between rounded-lg px-3 font-black ${sz} ${missed ? 'bg-red-600 text-white' : 'bg-gray-50 text-gray-400'}`}>
+        <span>⚠ 判定漏服 → 通知家人</span>
+      </li>
+    </ol>
+  );
+};
+
+// 手機：長輩大字示範畫面（全螢幕）。auto＝長輩畫面發現正在示範自動打開的
+const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
+  const [f, setF] = useState(first);
   const [layout, setLayout] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [rec, setRec] = useState({ d1: '', d2: '' });   // 這次示範的紀錄：維他命 C 已服用？鈣片漏服？
+  const [ended, setEnded] = useState(false);
+  const wasOn = useRef(false);
+  const recId = useRef(0);
   const audio = useRef(null);
   useEffect(() => {
     try { audio.current = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}   // 打開這個畫面時按的那一下：手機才允許出聲
@@ -5823,6 +5852,23 @@ const DemoElderScreen = ({ onClose }) => {
     const t = setInterval(tick, 1000);
     return () => { alive = false; clearInterval(t); try { audio.current?.close(); } catch (e) {} };
   }, []);
+  // 記下這次示範的結果（畫面換步驟也一直留著）
+  useEffect(() => {
+    if (!f) return;
+    if (f.on) {
+      const fresh = recId.current !== f.id;                // 新的一輪示範：紀錄重來
+      recId.current = f.id;
+      setRec((r) => ({ d1: f.took1 ? 'taken' : fresh ? '' : r.d1, d2: 'ME'.includes(f.step) ? 'missed' : f.step === 'B' ? 'pending' : fresh ? '' : r.d2 }));
+      wasOn.current = true;
+      setEnded(false);
+    } else if (wasOn.current) { setEnded(true); wasOn.current = false; }
+  }, [f]); // eslint-disable-line
+  // 自動打開的：示範結束 20 秒後自己關掉，回到長輩畫面
+  useEffect(() => {
+    if (!(auto && ended)) return;
+    const t = setTimeout(onClose, 20000);
+    return () => clearTimeout(t);
+  }, [auto, ended]); // eslint-disable-line
   // 響的時候：手機也嗶嗶叫、震動
   useEffect(() => {
     if (!f?.ring) return;
@@ -5837,43 +5883,82 @@ const DemoElderScreen = ({ onClose }) => {
     return () => clearInterval(t);
   }, [f?.ring]);
   const press = async () => { setBusy(true); try { setF(await (await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: 'press' }) })).json()); } catch (e) {} setBusy(false); };
-  const on = f?.on;
+  const on = !!f?.on;
   const st = f?.st || '';
-  const dose = f && (f.step === 'A' ? f.c1 : 'BM'.includes(f.step) ? f.c2 : null);
-  const s = dose != null ? st[dose] : '';
-  const cell = layout && dose != null ? layout.cells[dose] : null;
-  const col = cell ? (layout.colDefs || [])[cell[1]] : null;
-  const med = f?.step === 'A' ? DEMO_MEDS[0] : DEMO_MEDS[1];
+  const cellOf = (id) => (layout && id != null ? layout.cells[id] : null);
+  const colOf = (cell) => (cell ? (layout.colDefs || [])[cell[1]] : null);
+  const where = (id) => { const c = cellOf(id); const col = colOf(c); return c ? `${BOX_DAYS[c[0]]} ${col ? colLabel(col) : ''}` : ''; };
+  const c1 = f?.c1, c2 = f?.c2;
+  const s1 = on && c1 != null ? st[c1] : '';
+  const recCard = (rec.d1 || rec.d2) && (
+    <div className="w-full max-w-md rounded-2xl border-2 border-gray-200 p-3 text-left space-y-1">
+      <div className="text-sm font-bold text-gray-500">這次示範的紀錄</div>
+      <div className="flex justify-between text-xl font-black"><span>{DEMO_MEDS[0]}</span><span className={rec.d1 === 'taken' ? 'text-green-700' : 'text-gray-400'}>{rec.d1 === 'taken' ? '✅ 已服用' : '還沒吃'}</span></div>
+      {rec.d2 && <div className="flex justify-between text-xl font-black"><span>{DEMO_MEDS[1]}</span><span className={rec.d2 === 'missed' ? 'text-red-700' : 'text-amber-600'}>{rec.d2 === 'missed' ? '⚠ 漏服' : '提醒中…'}</span></div>}
+    </div>
+  );
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col">
       <div className="flex items-center justify-between px-4 py-2 bg-slate-100 text-sm text-slate-600">
         <span>上課示範畫面（假的藥單，不會記錄）</span>
         <button type="button" onClick={onClose} className="p-1" aria-label="關閉"><XIcon className="w-6 h-6" /></button>
       </div>
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-6">
-        {!on && <><div className="text-3xl font-black text-gray-800">等電腦按「一鍵自動播放」</div><div className="text-lg text-gray-500">開始示範後，時間到會在這裡提醒</div></>}
+      <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center p-5 text-center gap-4">
+        {!on && !ended && <><div className="text-3xl font-black text-gray-800">等電腦按「一鍵自動播放」</div><div className="text-lg text-gray-500">開始示範後，時間到會在這裡提醒</div></>}
+        {!on && ended && <><div className="text-6xl">🎉</div><div className="text-4xl font-black text-gray-800">示範結束</div></>}
         {on && 'WRG'.includes(f.step) && <><div className="text-6xl">{f.step === 'G' ? '💊' : '💡'}</div><div className="text-3xl font-black text-gray-800">{f.step === 'G' ? '家人正在幫忙補藥' : '藥盒準備中'}</div><div className="text-lg text-gray-500">等一下時間到會提醒吃藥</div></>}
-        {on && s === 'A' && (
+        {on && f.step === 'A' && s1 === 'A' && (
           <>
             <div className="text-6xl animate-pulse">⏰</div>
-            <div className="text-5xl font-black text-amber-600">{f.step === 'B' && f.ri === 2 ? '再提醒：該吃藥了' : '該吃藥了'}</div>
-            {f.step === 'B' && !f.ring && <div className="text-xl font-bold text-gray-500">{f.ev === 'miss' ? `還沒吃喔…（${f.cd} 秒後通知家人）` : `還沒吃喔…（${f.cd} 秒後再提醒）`}</div>}
+            <div className="text-5xl font-black text-amber-600">該吃藥了</div>
             <div className="rounded-3xl bg-amber-50 border-4 border-amber-300 px-6 py-4 w-full max-w-md">
-              <div className="text-2xl font-bold text-gray-700">{col ? colLongLabel(col) : ''}</div>
-              <div className="text-4xl font-black text-gray-900 mt-1">{med}　1 顆</div>
-              {cell && <div className="text-lg text-gray-500 mt-1">藥盒：{BOX_DAYS[cell[0]]} {col ? colLabel(col) : ''} 那一格（黃燈）</div>}
+              <div className="text-4xl font-black text-gray-900">{DEMO_MEDS[0]}　1 顆</div>
+              <div className="text-lg text-gray-500 mt-1">藥盒：{where(c1)} 那一格（黃燈）</div>
             </div>
-            {f.step === 'A' ? <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
-              : <div className="w-full max-w-md rounded-3xl bg-gray-100 py-4 text-xl font-bold text-gray-600">這一次示範「忘記吃」<br />先不要按，等一下會變紅燈</div>}
+            <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
           </>
         )}
-        {on && s === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">吃了，謝謝！</div><div className="text-lg text-gray-500">藥盒也變綠燈了</div></>}
-        {on && s === 'M' && <><div className="text-7xl">⚠️</div><div className="text-4xl font-black text-red-700">這次藥還沒吃</div><div className="text-xl text-gray-600">已經通知家人</div></>}
+        {on && f.step === 'A' && s1 === 'T' && <><div className="text-7xl">✅</div><div className="text-5xl font-black text-green-700">已服用</div><div className="text-xl text-gray-600">{DEMO_MEDS[0]}・藥盒也變綠燈了</div></>}
+        {on && f.step === 'B' && (
+          <>
+            <div className={`text-4xl font-black ${f.ev === 'ring' ? 'text-amber-600' : 'text-red-700'}`}>{f.ev === 'ring' ? (f.ri > 1 ? '再提醒：該吃藥了' : '該吃藥了') : `第 ${f.ri} 次提醒：未服用`}</div>
+            <div className="text-2xl font-black text-gray-900">{DEMO_MEDS[1]}　1 顆<span className="block text-base font-normal text-gray-500">藥盒：{where(c2)} 那一格</span></div>
+            <div className="w-full max-w-md"><DemoRounds f={f} big /></div>
+            <div className="text-base text-gray-500">這一次示範「忘記吃」：先不要按</div>
+          </>
+        )}
+        {on && f.step === 'M' && (
+          <>
+            <div className="text-6xl">⚠️</div>
+            <div className="text-5xl font-black text-red-700">漏服</div>
+            <div className="text-xl text-gray-700">{DEMO_MEDS[1]} 提醒 3 次都沒吃・已通知家人</div>
+            <div className="w-full max-w-md"><DemoRounds f={f} missed big /></div>
+          </>
+        )}
         {on && f.step === 'E' && <><div className="text-6xl">🎉</div><div className="text-4xl font-black text-gray-800">示範結束</div></>}
-        {!on && f?.ended === 'done' && <button type="button" onClick={onClose} className="rounded-2xl bg-gray-800 px-8 py-4 text-2xl font-black text-white">關閉示範畫面</button>}
+        {recCard}
+        {!on && ended && <button type="button" onClick={onClose} className="rounded-2xl bg-gray-800 px-8 py-4 text-2xl font-black text-white">關閉示範畫面</button>}
       </div>
     </div>
   );
+};
+
+// 長輩畫面：發現自己的藥盒正在示範 → 自動打開示範畫面（爸爸的畫面看的是他自己的，不會跳）
+const DemoAutoOverlay = () => {
+  const [show, setShow] = useState(null);
+  const closed = useRef(0);
+  useEffect(() => {
+    let alive = true;
+    const tick = () => {
+      if (document.hidden || show) return;
+      api('/api/box/demo').then((r) => (r.ok ? r.json() : null)).then((j) => { if (alive && j?.on && j.id !== closed.current) setShow(j); }).catch(() => {});
+    };
+    tick();
+    const t = setInterval(tick, 4000);
+    return () => { alive = false; clearInterval(t); };
+  }, [show]);
+  if (!show) return null;
+  return <DemoElderScreen auto first={show} onClose={() => { closed.current = show.id; setShow(null); }} />;
 };
 
 // 電腦：示範控制台（接投影機）
@@ -5902,7 +5987,7 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
     const step = f?.on ? f.step : '';
     if (step === 'M' && lastStep.current !== 'M' && !f.took2) {
       setMissedShown(true);
-      demoNotify('⚠ 漏服提醒（示範）', `示範藥盒「${DEMO_MEDS[1]}」超過時間還沒吃`);
+      demoNotify('⚠ 漏服提醒（示範）', `示範藥盒「${DEMO_MEDS[1]}」提醒 3 次都沒吃，判定漏服`);
     }
     if (step === 'W' || !step) setMissedShown(false);
     lastStep.current = step;
@@ -5986,15 +6071,15 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
                 </div>
               )}
               {f.step === 'B' && (
-                <div className={`rounded-xl border-2 p-3 text-center ${f.ev === 'ring' ? 'bg-amber-50 border-amber-300 text-amber-800' : f.ev === 'miss' ? 'bg-red-50 border-red-300 text-red-800' : 'bg-gray-50 border-gray-200 text-gray-700'}`}>
-                  <div className="text-xl font-black">{f.ev === 'ring' ? `🔔 第 ${f.ri} 次提醒：響 5 秒（還剩 ${f.cd} 秒）` : f.ev === 'miss' ? `⏳ 第 2 次也沒吃… ${f.cd} 秒後判定漏服` : `⏳ 沒人按… ${f.cd} 秒後第 2 次提醒`}</div>
-                  <div className="text-xs mt-1">這一步示範「忘記吃」：先不要按按鈕（按了也不算）</div>
-                  <div className="mt-2 flex justify-center gap-1">{[1, 2, 3].map((k) => <span key={k} className={`h-2 w-16 rounded-full ${k < (f.ev === 'miss' ? 3 : f.ri === 2 ? 2 : 1) ? 'bg-amber-400' : k === (f.ev === 'miss' ? 3 : f.ri === 2 ? 2 : 1) ? (f.ev === 'miss' ? 'bg-red-500' : 'bg-amber-400') + ' animate-pulse' : 'bg-gray-200'}`} />)}</div>
-                  <div className="mt-1 flex justify-center gap-1 text-xs text-gray-500"><span className="w-16">第 1 次</span><span className="w-16">第 2 次</span><span className="w-16">漏服</span></div>
+                <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3 space-y-2">
+                  <div className="text-center text-lg font-black text-amber-800">{f.ev === 'ring' ? `🔔 第 ${f.ri} 次提醒：該吃「${DEMO_MEDS[1]}」了` : `✗ 第 ${f.ri} 次提醒：未服用`}</div>
+                  <DemoRounds f={f} />
+                  <div className="text-center text-xs text-amber-800">這一步示範「忘記吃」：先不要按按鈕（按了也不算）</div>
                 </div>
               )}
               {f.step === 'A' && !!f.took1 && <div className="rounded-xl bg-green-50 border-2 border-green-300 p-3 text-center text-lg font-black text-green-800">✅ 收到「吃了」：藥盒、手機同時變綠</div>}
-              {missedShown && 'ME'.includes(f.step) && <div className="rounded-xl bg-red-600 p-4 text-center text-white"><div className="text-xl font-black">⚠ 漏服提醒（示範）</div><div className="text-sm">「{DEMO_MEDS[1]}」超過時間還沒吃，家屬馬上知道</div></div>}
+              {missedShown && 'ME'.includes(f.step) && <div className="rounded-xl bg-red-600 p-4 text-center text-white"><div className="text-xl font-black">⚠ 漏服提醒（示範）</div><div className="text-sm">「{DEMO_MEDS[1]}」提醒 3 次都沒吃，判定漏服，家屬馬上知道</div></div>}
+              {f.step === 'M' && <DemoRounds f={f} missed />}
               {f.paused ? <div className="text-center text-sm font-bold text-gray-500">⏸ 暫停中</div> : null}
             </div>
           )}
@@ -7464,6 +7549,7 @@ export default function App() {
     <>
       <ZoomHost />
       {mode === 'elder' && <ElderApp data={data} update={update} dataRef={dataRef} serverMode={serverMode} self={IS_SELF} onOpenFamily={() => { if (noPin) { setAuthed(true); go('family'); } else setShowAuth(true); }} />}
+      {mode === 'elder' && serverMode && <DemoAutoOverlay />}
       {mode === 'family' && !authed && <div className="min-h-screen bg-slate-900" />}
       {showAuth && (
         <AuthView

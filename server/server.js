@@ -1230,7 +1230,8 @@ function cleanBox(b) {
 // 每個人（每個家人）各自一份，所以示範「我」的藥盒，爸爸那邊完全不受影響。
 // 步驟：W 等藥盒接上 → R 燈號巡禮 → G 補藥帶路 → A 第一次吃藥（等人按）→ B 第二次吃藥（故意不吃）→ M 漏服 → E 結束
 const DEMO_STEPS = ['W', 'R', 'G', 'A', 'B', 'M', 'E'];
-const DEMO_LEN = { W: 20, R: 24, G: 42, A: 0, B: 20, M: 20, E: 8 };   // 秒；A 一直等到有人按（按了 6 秒後往下）
+const DEMO_LEN = { W: 20, R: 24, G: 42, A: 0, B: 30, M: 20, E: 8 };
+const DEMO_ROUNDS = 3;   // 示範忘記吃：提醒 3 次（每次響 5 秒、等 5 秒）都沒吃 → 漏服   // 秒；A 一直等到有人按（按了 6 秒後往下）
 const DEMO_MAX_MS = 15 * 60000;
 function demoCells(box) {
   // 示範用的那一排：今天那一排（沒有就第 1 排）；第一次吃藥用那排第 1 格，第二次用下一格
@@ -1267,20 +1268,22 @@ function demoFrame(T) {
   const n = box.cells.length;
   const st = Array(n).fill('E');
   let ring = 0;
-  const f = { on: 1, step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
+  const f = { on: 1, id: D.start, step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
   if (D.step === 'G') { f.gb = D.guide.slice(Math.floor(e / 6), Math.floor(e / 6) + 1); f.gg = D.guide.slice(0, Math.floor(e / 6)); }
   if ('ABME'.includes(D.step)) st[D.c1] = D.took1 ? 'T' : D.step === 'A' ? 'A' : 'M';
   let rl = 0;                                                            // 這一輪還要響幾秒（藥盒自己計時響滿，不怕網路慢）
   if (D.step === 'A' && !D.took1) { ring = e % 30 < 15 ? 1 : 0; rl = ring ? 15 - (e % 30) : 0; }   // 響 15 秒、停 15 秒，一直到有人按
   if (D.step === 'B') {
-    // 示範忘記吃（各 5 秒）：第 1 次響 0–5 秒 → 等 5 秒 → 第 2 次響 10–15 秒 → 倒數 5 秒 → 20 秒漏服
+    // 示範忘記吃：第 1 次提醒響 5 秒 → 5 秒沒吃（第 1 次未服用）→ 第 2 次 … → 第 3 次未服用 → 30 秒漏服
     st[D.c2] = 'A';
-    const r2 = e >= 10;
-    ring = (e < 5 || (e >= 10 && e < 15)) ? 1 : 0;
-    rl = ring ? (r2 ? 15 : 5) - e : 0;
-    f.ri = r2 ? 2 : 1;                                                   // 第幾次提醒
-    f.cd = Math.ceil(ring ? rl : (r2 ? 20 : 10) - e);                    // 倒數：響完／下一次響／判定漏服
-    f.ev = ring ? 'ring' : r2 ? 'miss' : 'again';
+    const k = Math.min(DEMO_ROUNDS, Math.floor(e / 10) + 1);           // 第幾次提醒
+    const inR = e - (k - 1) * 10;                                       // 這一次提醒過了幾秒
+    ring = inR < 5 ? 1 : 0;
+    rl = ring ? 5 - inR : 0;
+    f.ri = k;
+    f.rn = DEMO_ROUNDS;
+    f.ev = ring ? 'ring' : 'wait';                                      // ring＝正在響；wait＝響完沒人按（第 k 次未服用）
+    f.cd = Math.max(1, Math.ceil(ring ? 5 - inR : 10 - inR));
   }
   if (D.step === 'M') st[D.c2] = D.took2 ? 'T' : 'M';
   if (D.step === 'E') st.fill('E');
@@ -1383,7 +1386,7 @@ function boxState(T) {
   const f = T.boxDemo ? demoFrame(T) : null;
   if (f?.on) {
     out.dm = 1; out.ds = f.step; out.st = f.st; out.ring = f.ring; out.rl = f.rl;
-    if (f.step === 'B') { out.ri = f.ri; out.cd = f.cd; }
+    if (f.step === 'B') { out.ri = f.ri; out.rn = f.rn; out.cd = f.cd; out.ev = f.ev; }
     if (f.step === 'G') { out.gd = 1; out.gb = f.gb; out.gg = f.gg; } else { delete out.gd; delete out.gb; delete out.gg; }
   }
   return out;

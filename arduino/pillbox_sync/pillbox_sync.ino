@@ -41,7 +41,7 @@
 #include <driver/rtc_io.h>
 #include <driver/gpio.h>
 
-#define FW_VERSION "9"
+#define FW_VERSION "10"
 
 // ---------- 1. 腳位（和試作版一樣） ----------
 #define LED_PIN     26          // 你的板子 IO16 不能用，燈條改接 IO26（跟你的 v2 一樣）
@@ -108,7 +108,7 @@ struct SrvState {                 // 伺服器最後一次回覆（存在 RTC �
   int16_t  ct[MAX_COLS];          // 每一欄今天最早可能的吃藥時間（分鐘）：睡覺時照這個醒來看一下
   uint8_t  nct;
   bool     demo;                  // 上課示範中（App 按了「一鍵自動播放」）
-  uint8_t  dri, dcd;              // 示範「忘記吃」：第幾次提醒、倒數秒數
+  uint8_t  dri, drn, dcd;         // 示範「忘記吃」：第幾次提醒、總共幾次、倒數秒數
   char     ds;                    // 示範到哪一步：W 等藥盒 R 燈號巡禮 G 補藥 A/B 吃藥 M 漏服 E 結束
 };
 
@@ -416,6 +416,7 @@ void applySync(const String& body) {
   srv.demo = jNum(jGet(j, "dm"), 0) != 0;
   { char ds[4] = ""; jStr(jGet(j, "ds"), ds, sizeof(ds)); srv.ds = ds[0]; }
   srv.dri = jNum(jGet(j, "ri"), 0);
+  srv.drn = jNum(jGet(j, "rn"), 2);
   srv.dcd = jNum(jGet(j, "cd"), 0);
   if (srv.demo) {                                      // 示範要響：藥盒自己計時響滿（網路慢也不會中途停）
     int rl = jNum(jGet(j, "rl"), 0);
@@ -716,9 +717,8 @@ void renderLcd(bool timeOk, const tm& t) {
     else if (srv.ds == 'E') snprintf(l2, sizeof(l2), "Demo finished");
     else if (srv.ds == 'B' && a >= 0) {                // 示範忘記吃：第幾次提醒、倒數
       int left = max(0, (int)srv.dcd - (int)((millis() - demoCdAt) / 1000));
-      if (ringingNow()) snprintf(l2, sizeof(l2), "TAKE! %s %d/2", colName(lay.cells[a].col), srv.dri);
-      else if (srv.dri >= 2) snprintf(l2, sizeof(l2), "Missed in %ds", left);
-      else snprintf(l2, sizeof(l2), "Again in %ds", left);
+      if (ringingNow()) snprintf(l2, sizeof(l2), "TAKE! %s %d/%d", colName(lay.cells[a].col), srv.dri, srv.drn);
+      else snprintf(l2, sizeof(l2), "Not taken %d/%d %ds", srv.dri, srv.drn, left);   // 第 k 次提醒未服用
     }
     else if (a >= 0) snprintf(l2, sizeof(l2), "TAKE! %s", colName(lay.cells[a].col));
     else if (ms >= 0) snprintf(l2, sizeof(l2), "MISSED! %s", colName(lay.cells[ms].col));
