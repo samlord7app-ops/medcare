@@ -1303,7 +1303,7 @@ const AlarmOverlay = ({ alarm, data, onTaken, onSnooze, onAck, muted, onToggleMu
   const meds = dose ? dose.meds : [];
   const ph = dose ? phaseOf(dose.phase) : null;
   const cellNos = dose ? refillCellsFor(data, dose) : [];
-  const where = cellNos.length ? `打開第 ${cellNos.join('、')} 格` : dose && dose.count > 1 ? `藥盒${slot.label}格，${cupWhere(dose)}` : '';
+  const where = cellNos.length ? refillOpenText(data, cellNos) : dose && dose.count > 1 ? `藥盒${slot.label}格，${cupWhere(dose)}` : '';
   const what = dose ? doseSpeak(dose) : slot?.label;
   const conflicts = findConflicts(meds);
   const name = data.settings.elderName;
@@ -2044,7 +2044,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
               <div className={`rounded-[2rem] p-6 text-white ${nextSt === 'due' ? 'bg-orange-500' : 'bg-blue-600'}`}>
                 <div className="text-xl font-bold opacity-90">{nextSt === 'due' ? '現在該吃藥了' : '下一次吃藥'}</div>
                 <div className="text-5xl font-black mt-1">{doseSpeak(next)} {next.time}</div>
-                {refillCellsFor(data, next, today).length > 0 && <div className="mt-3 inline-block bg-white text-gray-900 rounded-xl px-3 py-1 text-3xl font-black">打開第 {refillCellsFor(data, next, today).join('、')} 格</div>}
+                {refillCellsFor(data, next, today).length > 0 && <div className="mt-3 inline-block bg-white text-gray-900 rounded-xl px-3 py-1 text-3xl font-black">{refillOpenText(data, refillCellsFor(data, next, today))}</div>}
                 {next.count > 1 && !refillCellsFor(data, next, today).length && <div className="mt-3 inline-block bg-white/20 rounded-xl px-3 py-1 text-xl font-black">藥盒{slotOf(next.slot).label}格・{cupWhere(next)}（{phaseOf(next.phase).label}）</div>}
                 <div className="mt-2 space-y-1.5">
                   {next.meds.map((m) => (
@@ -2093,7 +2093,7 @@ const ElderApp = ({ data, update, dataRef, onOpenFamily, serverMode, self = fals
                       const cellNos = refillCellsFor(data, x, today);
                       const body = (
                         <div className="space-y-2">
-                          {cellNos.length > 0 && <div className="text-2xl font-black text-gray-900 bg-white rounded-2xl px-4 py-2 border-2 border-gray-300">打開第 {cellNos.join('、')} 格</div>}
+                          {cellNos.length > 0 && <div className="text-2xl font-black text-gray-900 bg-white rounded-2xl px-4 py-2 border-2 border-gray-300">{refillOpenText(data, cellNos)}</div>}
                           {cellNos.length > 0 && data.refillPlan?.boxPhoto && (data.refillPlan.boxSpots || []).length > 0 && <div className="mt-2 max-w-xs"><BoxMap photo={data.refillPlan.boxPhoto} spots={data.refillPlan.boxSpots} lit={cellNos} small /></div>}
                           {x.meds.map((m) => (
                             <div key={m.id} role="button" tabIndex={0} onClick={() => setDetail(m)} onKeyDown={(e) => { if (e.key === 'Enter') setDetail(m); }} className="w-full text-left bg-white rounded-2xl p-3 shadow-sm active:scale-[0.98] transition-all cursor-pointer">
@@ -3700,6 +3700,18 @@ const REFILL_BOX = [
   { k: 'custom', label: '其他藥盒', sub: '照藥盒、填有幾格（例如 4 格）' },
   { k: 'wifi', label: 'Wi-Fi 智慧藥盒', sub: '照藥盒的排和格分，到時間那一格會亮' },
 ];
+// 28 格藥盒：一排一天（週日～週六）、每排早／中／晚／睡前 4 格 → 格子位置固定，跟 Wi-Fi 藥盒一樣照位置排
+const BOX28 = { rows: [0, 1, 2, 3, 4, 5, 6], cols: [{ slot: 'morning', ph: '' }, { slot: 'noon', ph: '' }, { slot: 'evening', ph: '' }, { slot: 'bedtime', ph: '' }], front: false };
+// 這次補藥用的「固定位置」藥盒（Wi-Fi 藥盒、28 格藥盒）；一格放好幾天的量時不照位置
+const fixedBoxOf = (o) => (o?.box === 'wifi' && o.wbox ? o.wbox : o?.box === '28' && !o.stack ? BOX28 : null);
+// 固定位置的格子叫什麼：週日 早上、週一 午前…
+const boxCellName = (c) => (c?.box === undefined || !c.date ? '' : `${BOX_DAYS[weekdayOf(c.date)]} ${c.phase ? colLabel({ slot: c.slot, ph: c.phase }) : slotOf(c.slot).label}`);
+// 長輩畫面：打開哪幾格（固定位置的藥盒說「週日 早上」那一格，其他說第幾格）
+const refillOpenText = (data, nos) => {
+  const cs = data.refillPlan?.cells || [];
+  const idx = daysBetween(data.refillPlan?.start || dateKey(), dateKey()) + 1;
+  return `打開${nos.map((n) => { const c = cs.find((x) => x.no === n && (x.box === undefined || x.day === idx)) || cs.find((x) => x.no === n); const nm = boxCellName(c); return nm ? `「${nm}」那一格` : `第 ${n} 格`; }).join('、')}`;
+};
 // 藥盒最多幾格（沒有藥盒、直立式不限）
 const boxCapacity = (o) => (o.box === '7' ? 7 : o.box === '28' ? 28 : o.box === 'custom' ? Math.max(1, Number(o.boxCells) || 0) : Infinity);
 // Wi-Fi 智慧藥盒：第 r 排（一天）第 c 格的號碼＝r × 每排格數 ＋ c ＋ 1（跟藥盒燈號的格子編號一樣，只是從 1 數）
@@ -3748,7 +3760,7 @@ const buildRefillCells = (meds, per, o, settings, start = dateKey()) => {
   const bags = meds.filter((m) => !split.includes(m));
   const cells = []; let no = 0;
   // Wi-Fi 智慧藥盒：格子固定（幾排 × 每排幾格），照日期找那一天的那一排、照時間找那一格
-  const W = o.box === 'wifi' && o.wbox ? o.wbox : null;
+  const W = fixedBoxOf(o);
   if (W && split.length) {
     const C = W.cols.length;
     const away = new Map();   // 藥盒沒有格子的時段：那些藥另外整袋放一格
@@ -3914,7 +3926,7 @@ const CellMedRows = ({ c, byId, big = false, extra }) => (
           <MedThumb med={m} size={big ? 'w-20 h-20' : 'w-16 h-16'} />
           <div className="flex-1 min-w-0">
             <div className={`${big ? 'text-lg' : 'text-base'} font-black text-gray-900 leading-tight`}>{m.name}</div>
-            <div className="text-sm text-gray-600">{x.qty !== undefined ? <b className="text-blue-700">放 {qtyText(m, x.qty)}{x.each !== undefined ? `（每次拿 ${qtyText(m, x.each)}）` : ''}</b> : <span>{(m.slots || []).length ? `${slotsText(m.slots)}吃 ${m.dose || ''}` : '需要時吃'}</span>}</div>
+            <div className="text-sm text-gray-600">{x.qty !== undefined ? <b className="text-blue-700">放 {qtyText(m, x.qty)}{x.each !== undefined ? `（每次拿 ${qtyText(m, x.each)}）` : ''}{c.box !== undefined && c.slot && !c.phase && m.meal ? <span className="ml-1 text-gray-700">・{m.meal}吃</span> : null}</b> : <span>{(m.slots || []).length ? `${slotsText(m.slots)}吃 ${m.dose || ''}` : '需要時吃'}</span>}</div>
             {lookShort(m.look) && <div className="text-sm font-bold text-gray-800">外觀：{lookShort(m.look)}</div>}
           </div>
           {extra?.(m)}
@@ -3949,7 +3961,7 @@ const BoxMap = ({ photo, spots = [], lit = [], done = [], onTap, onPick, small =
 // Wi-Fi 智慧藥盒：照藥盒的樣子畫（一排一天、每排幾格），有藥的格子標號碼
 // front（預設）：照「站在藥盒前面往下看」排：第 1 排（例如週日）在最下面、靠近自己，最後一排在最上面
 const boxRowOrder = (W) => { const idx = W.rows.map((_, r) => r); return W.front === false ? idx : idx.reverse(); };
-const WifiGrid = ({ W, cells, lit = [], done = [], onPick }) => {
+const WifiGrid = ({ W, cells, lit = [], done = [], onPick, showCount = false }) => {
   const C = W.cols.length;
   const front = W.front !== false;
   return (
@@ -3967,7 +3979,7 @@ const WifiGrid = ({ W, cells, lit = [], done = [], onPick }) => {
                 const on = lit.includes(no); const ok = done.includes(no);
                 return (
                   <td key={c} className="p-0.5">
-                    <button type="button" disabled={!cell} onClick={() => cell && onPick?.(cell)} className={`w-full aspect-square rounded-lg text-sm font-black border-2 ${!cell ? 'bg-gray-50 border-gray-100 text-gray-300' : on ? 'bg-blue-600 border-blue-700 text-white' : ok ? 'bg-green-50 border-green-300 text-green-700' : 'bg-white border-gray-200 text-gray-700'}`}>{cell ? no : '–'}</button>
+                    <button type="button" disabled={!cell} onClick={() => cell && onPick?.(cell)} className={`w-full aspect-square rounded-lg text-sm font-black border-2 ${!cell ? 'bg-gray-50 border-gray-100 text-gray-300' : on ? 'bg-blue-600 border-blue-700 text-white' : ok ? 'bg-green-50 border-green-300 text-green-700' : 'bg-white border-gray-200 text-gray-700'}`}>{cell ? (showCount ? `💊${cell.meds.length}` : no) : '–'}</button>
                   </td>
                 );
               })}
@@ -3980,11 +3992,12 @@ const WifiGrid = ({ W, cells, lit = [], done = [], onPick }) => {
   );
 };
 const BoxOrGrid = ({ o, cells, lit = [], done = [], onPick }) => {
-  if (o?.box === 'wifi' && o.wbox) {
+  const FB = fixedBoxOf(o);
+  if (FB) {
     const rest = cells.filter((c) => c.box === undefined);
     return (
       <div className="space-y-2">
-        <WifiGrid W={o.wbox} cells={cells} lit={lit} done={done} onPick={onPick} />
+        <WifiGrid W={FB} cells={cells} lit={lit} done={done} onPick={onPick} showCount={o.box === '28'} />
         {rest.length > 0 && <><div className="text-xs font-bold text-gray-600">不在藥盒裡的：</div><CellGrid cells={rest} lit={lit} done={done} onPick={onPick} /></>}
       </div>
     );
@@ -4293,7 +4306,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
   const cellCard = (c) => (
     <div key={c.no} className={`rounded-2xl border-2 p-3 space-y-2 ${c.kind === 'split' ? 'border-gray-200 bg-gray-50' : 'border-amber-200 bg-amber-50'}`}>
                   <div className="flex gap-3 items-center">
-                    <span className="w-10 h-10 rounded-xl bg-slate-900 text-white text-xl font-black flex items-center justify-center shrink-0">{c.no}</span>
+                    {boxCellName(c) ? <span className="w-14 h-12 rounded-xl bg-slate-900 text-white text-sm leading-tight font-black flex flex-col items-center justify-center shrink-0 text-center"><span>{boxCellName(c).split(' ')[0]}</span><span>{boxCellName(c).split(' ')[1]}</span></span>
+                      : <span className="w-10 h-10 rounded-xl bg-slate-900 text-white text-xl font-black flex items-center justify-center shrink-0">{c.no}</span>}
                     <div className="min-w-0"><div className="font-black text-gray-900">{cellWhen(c, { start, days: o.days }, data.settings) || c.label}</div>{c.why && <div className="text-xs text-gray-500">為什麼放一起：{c.why}</div>}</div>
                   </div>
                   <CellMedRows c={c} byId={byId} extra={c.kind === 'bag' && bagGroups.length > 0 ? (m) => (
@@ -4487,7 +4501,7 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
                 </div>
               )}
               {o.box === '7' && !o.mixSlots && <div className="text-xs text-gray-600">7 格藥盒是一天一格，通常要勾上面的「一天的藥全放同一格」（格子裡可以再放小夾鏈袋分開）。</div>}
-              {o.box === '28' && !o.mixPhase && <div className="text-xs text-gray-600">28 格藥盒是一個時段一格，通常要勾上面的「飯前、飯後、隨餐的藥合併在同一格」，不然格子不夠。</div>}
+              {o.box === '28' && !o.stack && <div className="text-xs text-gray-600">28 格藥盒照實際位置放：一排一天（週日～週六），每排早、中、晚、睡前各一格；同一個時段的飯前、飯後藥自動放同一格（每一格會寫清楚哪一種飯前、哪一種飯後）。</div>}
               <p className="text-xs text-gray-500">這些都要家屬自己決定，系統不會自己合併。</p>
             </div>
             <label className="block"><span className="font-black text-gray-800">這次準備幾天</span>
@@ -4549,6 +4563,8 @@ const RefillWizard = ({ data, update, serverMode, onClose, onDone }) => {
             <div className="text-sm text-gray-700">{METHOD_TEXT[method]}{until ? `・第 1 格是 ${mdText(start)}，可以吃到 ${mdText(until)}` : ''}</div>
             {o.box === 'wifi'
               ? <div className="rounded-2xl bg-blue-50 border-2 border-blue-200 p-3 text-sm text-blue-900 font-bold">格子位置跟實際藥盒一樣：一排一天、每格一個時間（藥盒上已標好星期和飯前飯後）。放藥時，藥盒會把要放的那一格亮藍燈。</div>
+              : fixedBoxOf(o)
+              ? <div className="rounded-2xl bg-blue-50 border-2 border-blue-200 p-3 text-sm text-blue-900 font-bold">格子位置照 28 格藥盒：一排一天（看藥盒上的星期），每排早、中、晚、睡前 4 格。不用寫號碼，照星期和時段放就好；飯前、飯後的藥放同一個時段格。</div>
               : <div className="rounded-2xl bg-amber-50 border-2 border-amber-200 p-3 text-sm text-amber-900 font-bold">請在每個格子、盒子、籃子、夾鏈袋或小杯上寫上號碼 1、2、3…（下一頁也可以列印號碼貼紙）。</div>}
             <BoxOrGrid o={o} cells={cells} lit={peek ? [peek] : []} onPick={(c) => setPeek((p) => (p === c.no ? 0 : c.no))} />
             <div className="text-xs text-gray-500 text-center">點格子可以看那一格放什麼</div>
@@ -5767,7 +5783,7 @@ const PillboxWifiCard = ({ data, update, serverMode, showToast, card, embedded =
 const DEMO_STEPS_INFO = [
   ['W', '藥盒接上示範', '等藥盒來拿示範畫面（插電的藥盒 10 秒內）'],
   ['R', '燈號巡禮', '一條燈條照 S 型走過每一格'],
-  ['G', '補藥引導', '要放藥的格子亮藍燈，放好變綠'],
+  ['G', '補藥引導', '手機顯示要補哪一格（藥盒藍燈閃）→ 按「已補藥」變綠，補 4 格'],
   ['A', '藥盒按吃了', '黃燈閃、響：按藥盒按鈕 → 手機同步顯示「已服用」'],
   ['P', '手機按吃了', '黃燈閃、響：在手機按「我吃了」→ 藥盒停止響、變綠燈'],
   ['B', '忘記吃', '第 1 次提醒未服用 → 第 2 次未服用 → 第 3 次未服用'],
@@ -5775,7 +5791,9 @@ const DEMO_STEPS_INFO = [
   ['E', '示範結束', '藥盒回到真的狀態'],
 ];
 const DEMO_MEDS = ['維他命 C', '鈣片', '魚油'];   // [0] 按藥盒按鈕、[1] 示範忘記吃、[2] 手機按吃了
-const DEMO_APP_BUILD = '12/20-c';
+const DEMO_APP_BUILD = '12/20-d';
+// 示範格子是哪一種假藥：補藥補的 4 格＝後面吃藥示範的格子
+const demoNameOf = (f, id) => (!f ? '' : id === f.c1 ? DEMO_MEDS[0] : id === f.cp ? DEMO_MEDS[2] : id === f.c2 ? DEMO_MEDS[1] : (f.guide || []).includes(id) ? '葉黃素' : '');
 const demoNotify = async (title, body) => {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return false;
@@ -5885,6 +5903,7 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
     return () => clearInterval(t);
   }, [f?.ring]);
   const press = async () => { setBusy(true); try { setF(await (await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: 'press' }) })).json()); } catch (e) {} setBusy(false); };
+  const fill = async () => { setBusy(true); try { setF(await (await api('/api/box/demo', { method: 'PUT', body: JSON.stringify({ act: 'fill' }) })).json()); } catch (e) {} setBusy(false); };
   const on = !!f?.on;
   const st = f?.st || '';
   const cellOf = (id) => (layout && id != null ? layout.cells[id] : null);
@@ -5907,10 +5926,34 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
         <span>上課示範畫面（假的藥單，不會記錄）</span>
         <button type="button" onClick={onClose} className="p-1" aria-label="關閉"><XIcon className="w-6 h-6" /></button>
       </div>
+      {f?.build && f.build !== DEMO_APP_BUILD && <button type="button" onClick={() => location.reload()} className="bg-amber-400 px-4 py-3 text-lg font-black text-white">App 有新版：按這裡更新</button>}
       <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center p-5 text-center gap-4">
         {!on && !ended && <><div className="text-3xl font-black text-gray-800">等電腦按「一鍵自動播放」</div><div className="text-lg text-gray-500">開始示範後，時間到會在這裡提醒</div></>}
         {!on && ended && <><div className="text-6xl">🎉</div><div className="text-4xl font-black text-gray-800">示範結束</div></>}
-        {on && 'WRG'.includes(f.step) && <><div className="text-6xl">{f.step === 'G' ? '💊' : '💡'}</div><div className="text-3xl font-black text-gray-800">{f.step === 'G' ? '家人正在幫忙補藥' : '藥盒準備中'}</div><div className="text-lg text-gray-500">等一下時間到會提醒吃藥</div></>}
+        {on && 'WR'.includes(f.step) && <><div className="text-6xl">💡</div><div className="text-3xl font-black text-gray-800">藥盒準備中</div><div className="text-lg text-gray-500">等一下先補藥，再提醒吃藥</div></>}
+        {on && f.step === 'G' && (
+          <>
+            <div className="text-4xl font-black text-blue-700">💊 補藥時間</div>
+            {f.filled < f.fillN ? (
+              <>
+                <div className="text-xl font-bold text-gray-600">第 {f.filled + 1} / {f.fillN} 格</div>
+                <div className="rounded-3xl bg-blue-50 border-4 border-blue-300 px-6 py-4 w-full max-w-md">
+                  <div className="text-4xl font-black text-gray-900">{demoNameOf(f, f.gb?.[0])}　1 顆</div>
+                  <div className="text-xl text-gray-700 mt-1">放進：<b>{where(f.gb?.[0])}</b> 那一格</div>
+                  <div className="text-base text-blue-700 mt-1">藥盒那一格正在閃藍燈</div>
+                </div>
+                <button type="button" disabled={busy} onClick={fill} className="w-full max-w-md rounded-3xl bg-blue-600 py-6 text-4xl font-black text-white disabled:opacity-50">已補藥</button>
+              </>
+            ) : <div className="text-3xl font-black text-green-700">✅ 補藥完成！<span className="block text-xl font-bold text-gray-500 mt-1">馬上開始吃藥提醒</span></div>}
+            <ol className="w-full max-w-md space-y-1 text-left">
+              {(f.guide || []).map((id, i) => (
+                <li key={id} className={`flex justify-between rounded-lg px-3 py-2 text-lg font-bold ${i < f.filled ? 'bg-green-50 text-green-800' : i === f.filled ? 'bg-blue-600 text-white' : 'bg-gray-50 text-gray-400'}`}>
+                  <span>{demoNameOf(f, id)}・{where(id)}</span><span>{i < f.filled ? '✅ 已補' : i === f.filled ? '👉 現在' : ''}</span>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
         {on && f.step === 'A' && s1 === 'A' && (
           <>
             <div className="text-6xl animate-pulse">⏰</div>
@@ -5953,6 +5996,12 @@ const DemoElderScreen = ({ onClose, auto = false, first = null }) => {
           </>
         )}
         {on && f.step === 'E' && <><div className="text-6xl">🎉</div><div className="text-4xl font-black text-gray-800">示範結束</div></>}
+        {on && !'WRGAPBME'.includes(f.step) && (st.includes('A') ? (
+          <>
+            <div className="text-5xl font-black text-amber-600">該吃藥了</div>
+            <button type="button" disabled={busy} onClick={press} className="w-full max-w-md rounded-3xl bg-green-600 py-6 text-4xl font-black text-white disabled:opacity-50">我吃了</button>
+          </>
+        ) : <div className="text-3xl font-black text-gray-800">示範進行中</div>)}
         {recCard}
         {!on && ended && <button type="button" onClick={onClose} className="rounded-2xl bg-gray-800 px-8 py-4 text-2xl font-black text-white">關閉示範畫面</button>}
       </div>
@@ -6051,10 +6100,11 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
     if (f.step === 'G') return (f.gb || []).includes(id) ? 'bg-blue-500 border-blue-600 text-white animate-pulse' : (f.gg || []).includes(id) ? 'bg-green-100 border-green-300 text-green-800' : '';
     return demoCellColor(st[id]);
   };
-  const label = (id) => (on && 'GAPBME'.includes(f.step) ? (id === f.c1 ? DEMO_MEDS[0] : id === f.cp ? DEMO_MEDS[2] : id === f.c2 ? DEMO_MEDS[1] : '') : '');
+  const label = (id) => (on && 'GAPBME'.includes(f.step) ? demoNameOf(f, id) : '');
   return (
     <div className={`${card} space-y-3`}>
       {elder && <DemoElderScreen onClose={() => setElder(false)} />}
+      {f?.build && f.build !== DEMO_APP_BUILD && <button type="button" onClick={() => location.reload()} className="w-full rounded-xl bg-amber-400 py-2 text-sm font-black text-white">App 有新版（伺服器 {f.build}）：按這裡更新</button>}
       <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">🎓 上課示範模式<span className="ml-auto text-xs font-normal text-gray-400">App {DEMO_APP_BUILD}・伺服器 {f?.build || '舊版'}</span></h2>
       <div className="text-sm text-gray-600 space-y-1">
         <p>藥盒用<b>假的藥單</b>（{DEMO_MEDS.join('、')}）跑一輪，大約 4 分鐘。示範時按的「吃了」<b>不會寫進真的服藥紀錄</b>；除了下面勾選的「示範漏服 LINE」（訊息會標明是示範），不會發任何通知；其他家人（例如爸爸）完全不受影響。</p>
@@ -6093,6 +6143,17 @@ const BoxDemoCard = ({ data, serverMode, card, showToast }) => {
                   </li>
                 ))}
               </ol>
+              {f.step === 'G' && (
+                <div className={`rounded-xl border-2 p-3 text-center ${f.filled >= f.fillN ? 'bg-green-50 border-green-300' : 'bg-blue-50 border-blue-300'}`}>
+                  {f.filled >= f.fillN ? <div className="text-lg font-black text-green-800">✅ 4 格都補好了：馬上開始吃藥提醒</div> : (
+                    <>
+                      <div className="text-lg font-black text-blue-800">📱 補第 {f.filled + 1} / {f.fillN} 格：「{demoNameOf(f, f.gb?.[0])}」→ 藥盒藍燈那一格</div>
+                      <div className="text-xs text-blue-700">在手機按「已補藥」，那一格變綠，換下一格亮藍燈</div>
+                      <button type="button" disabled={!!busy} onClick={() => act('fill')} className="mt-1 text-xs underline text-blue-700">手機沒開？用電腦代按「已補藥」</button>
+                    </>
+                  )}
+                </div>
+              )}
               {f.step === 'A' && !f.took1 && (
                 <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3 text-center">
                   <div className="text-lg font-black text-amber-800">👉 請按藥盒上的按鈕（看手機會同步顯示「已服用」）</div>

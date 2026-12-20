@@ -1236,8 +1236,8 @@ function cleanBox(b) {
 // 每個人（每個家人）各自一份，所以示範「我」的藥盒，爸爸那邊完全不受影響。
 // 步驟：W 等藥盒接上 → R 燈號巡禮 → G 補藥帶路 → A 第一次吃藥（等人按）→ B 第二次吃藥（故意不吃）→ M 漏服 → E 結束
 const DEMO_STEPS = ['W', 'R', 'G', 'A', 'P', 'B', 'M', 'E'];   // P＝手機按「我吃了」→ 藥盒停止響、變綠
-const DEMO_BUILD = '12/20-c';   // 示範功能版本（App 卡片上會顯示，用來確認 Render 已經是新版）
-const DEMO_LEN = { W: 20, R: 24, G: 42, A: 0, P: 0, B: 30, M: 20, E: 8 };
+const DEMO_BUILD = '12/20-d';   // 示範功能版本（App 卡片上會顯示，用來確認 Render 已經是新版）
+const DEMO_LEN = { W: 20, R: 24, G: 0, A: 0, P: 0, B: 30, M: 20, E: 8 };   // G、A、P 等人按
 const DEMO_ROUNDS = 3;   // 示範忘記吃：提醒 3 次（每次響 5 秒、等 5 秒）都沒吃 → 漏服   // 秒；A 一直等到有人按（按了 6 秒後往下）
 const DEMO_MAX_MS = 15 * 60000;
 function demoCells(box) {
@@ -1250,7 +1250,8 @@ function demoCells(box) {
   const any = box.cells.map((c, i) => (c[2] ? i : -1)).filter((i) => i >= 0);
   const use = rowCells.length >= 3 ? rowCells : any;
   // c1＝按藥盒按鈕那一格、cp＝手機按「我吃了」那一格、c2＝示範忘記吃那一格
-  return { row: r, guide: (rowCells.length ? rowCells : any).slice(0, 7), c1: use[0] ?? 0, cp: use[1] ?? use[0] ?? 0, c2: use[2] ?? use[1] ?? use[0] ?? 0 };
+  // 補藥示範補 4 格：就是後面吃藥示範用的格子（維他命 C、魚油、鈣片）＋第 4 格
+  return { row: r, guide: use.slice(0, 4), c1: use[0] ?? 0, cp: use[1] ?? use[0] ?? 0, c2: use[2] ?? use[1] ?? use[0] ?? 0 };
 }
 // 照時間往下走；回傳這一刻的畫面（藥盒、電腦、手機都看這個）
 function demoFrame(T) {
@@ -1265,6 +1266,7 @@ function demoFrame(T) {
     const s = D.step;
     let endAt = null, to = DEMO_STEPS[DEMO_STEPS.indexOf(s) + 1];
     if (s === 'W') endAt = T.boxSeen > D.start ? Math.min(T.boxSeen, D.stepAt + DEMO_LEN.W * 1000) : D.stepAt + DEMO_LEN.W * 1000;
+    else if (s === 'G') endAt = D.filled >= D.guide.length ? D.fillDoneAt + 3000 : null;   // 4 格都按了「已補藥」→ 3 秒後開始吃藥提醒
     else if (s === 'A') endAt = D.took1 ? D.took1 + 6000 : null;
     else if (s === 'P') endAt = D.tookP ? D.tookP + 6000 : null;
     else if (s === 'B' && D.took2) { endAt = D.took2 + 6000; to = 'E'; }
@@ -1294,7 +1296,9 @@ function demoFrame(T) {
   const st = Array(n).fill('E');
   let ring = 0;
   const f = { on: 1, id: D.start, line: D.line ? 1 : 0, lineSent: D.lineAt ? 1 : 0, lineN: D.lineN ?? null, lineErr: D.lineErr || '', step: D.step, e: Math.round(e * 10) / 10, paused: D.paused ? 1 : 0, c1: D.c1, cp: D.cp, c2: D.c2, row: D.row, guide: D.guide, took1: D.took1 ? 1 : 0, tookP: D.tookP ? 1 : 0, took2: D.took2 ? 1 : 0, left: Math.round((DEMO_MAX_MS - (now - D.start)) / 1000) };
-  if (D.step === 'G') { f.gb = D.guide.slice(Math.floor(e / 6), Math.floor(e / 6) + 1); f.gg = D.guide.slice(0, Math.floor(e / 6)); }
+  if (D.step === 'G') { f.gb = D.guide.slice(D.filled, D.filled + 1); f.gg = D.guide.slice(0, D.filled); }   // 藍燈＝現在要補的那一格；淡綠＝補好的
+  f.filled = D.filled || 0;
+  f.fillN = D.guide.length;
   if ('APBME'.includes(D.step)) st[D.c1] = D.took1 ? 'T' : D.step === 'A' ? 'A' : 'M';
   if ('PBME'.includes(D.step) && D.cp !== D.c1) st[D.cp] = D.tookP ? 'T' : D.step === 'P' ? 'A' : 'M';
   let rl = 0;                                                            // 這一輪還要響幾秒（藥盒自己計時響滿，不怕網路慢）
@@ -1337,15 +1341,19 @@ function demoAct(T, act, opt = {}) {
   const now = Date.now();
   if (act === 'start') {
     const dc = demoCells(box);
-    T.boxDemo = { start: now, step: 'W', stepAt: now, paused: 0, took1: 0, tookP: 0, took2: 0, line: !!opt.line, ...dc };
+    T.boxDemo = { start: now, step: 'W', stepAt: now, paused: 0, filled: 0, fillDoneAt: 0, took1: 0, tookP: 0, took2: 0, line: !!opt.line, ...dc };
     return {};
   }
   const D = T.boxDemo;
   if (!D) return {};
   if (act === 'stop') { T.boxDemo = null; return {}; }
   if (act === 'pause' && !D.paused) D.paused = now;
-  if (act === 'resume' && D.paused) { const p = now - D.paused; D.stepAt += p; if (D.took1) D.took1 += p; if (D.tookP) D.tookP += p; if (D.took2) D.took2 += p; D.start += p; D.paused = 0; }
+  if (act === 'resume' && D.paused) { const p = now - D.paused; D.stepAt += p; if (D.took1) D.took1 += p; if (D.tookP) D.tookP += p; if (D.fillDoneAt) D.fillDoneAt += p; if (D.took2) D.took2 += p; D.start += p; D.paused = 0; }
   if (act === 'press') demoPress(T, 'app');
+  if (act === 'fill') {                                // 手機按「已補藥」：這一格變綠，換下一格亮藍燈
+    demoFrame(T);
+    if (T.boxDemo && D.step === 'G' && !D.paused && D.filled < D.guide.length) { D.filled++; if (D.filled >= D.guide.length) D.fillDoneAt = Date.now(); }
+  }
   if (act === 'next') {
     demoFrame(T);
     if (!T.boxDemo) return {};
@@ -1944,7 +1952,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/box/demo' && req.method === 'PUT') {
       const body = await readJsonBody(req);
       const act = String(body.act || '');
-      if (!['start', 'pause', 'resume', 'next', 'stop', 'press'].includes(act)) return send(res, 400, { error: 'bad act' });
+      if (!['start', 'pause', 'resume', 'next', 'stop', 'press', 'fill'].includes(act)) return send(res, 400, { error: 'bad act' });
       const r = demoAct(T, act, { line: !!body.line });
       if (r.error) return send(res, 400, r);
       return send(res, 200, { ...demoFrame(T), seen: T.boxSeen || 0, fw: T.boxFw || '', ...demoLineInfo() });
