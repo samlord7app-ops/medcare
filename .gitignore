@@ -5,3 +5,7 @@ server/data/
 
 video/out/
 video/__pycache__/
+video/clips/*
+!video/clips/.gitkeep
+video/voice/*
+!video/voice/.gitkeep

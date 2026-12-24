@@ -33,7 +33,7 @@
 | S05 | 6 | DAUGHTER | at a busy office desk, holding a phone to her ear, looking out of the window with quiet worry |
 | S06 | 6 | OLD DAD | at home on the phone, smiling reassuringly, then his smile fades as he looks down at untouched pills on the table |
 | S07 | 5 | DAUGHTER + OLD DAD | she steps through the apartment door and he turns, both smile warmly at each other, late afternoon light |
-| S08 | 5 | OLD DAD | playing Chinese chess with friends under a big banyan tree in a Taiwanese park, laughing, completely absorbed in the game |
+| S08 | 5 | OLD DAD | playing chess with a wooden Western chess set at an outdoor park table, late afternoon golden light, smiling, completely absorbed in the game, other chess players blurred behind him |
 | S09 | 6 | DAUGHTER | in an office corridor, looks at her phone, her expression turns to concern, she quickly raises the phone to her ear, phone screen not visible |
 | S10 | 5 | OLD DAD | at the park chess table, answers his phone and suddenly goes still, chess players blurred behind him |
 | S11 | 5 | OLD DAD | close-up, phone to his ear, his eyes slowly become moist, then a small grateful smile, park background blurred |
