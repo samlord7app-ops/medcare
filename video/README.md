@@ -21,7 +21,7 @@
 - **YOUNG DAD**：`A 38-year-old Taiwanese man, short black hair, thin-framed glasses, kind eyes, light blue shirt`
 
 ## 共同風格（貼在每一鏡最後面）
-`Photorealistic cinematic live action, warm soft light, 35mm lens, shallow depth of field, subtle natural acting, slow camera push-in, 16:9, no text, no subtitles, no logos`
+`Photorealistic cinematic live action, warm soft light, 35mm lens, shallow depth of field, subtle natural acting, slow camera push-in, 16:9, no earphones, no earbuds, no text, no subtitles, no logos`
 
 ## AI 鏡頭
 | 檔名 | 影片中秒數 | 人物 | 提示詞（英文，直接貼） |
