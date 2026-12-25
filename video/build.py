@@ -5,8 +5,10 @@ voice/V01.mp3… 有檔案就自動放到對應的秒數。
 用法：python3 video/build.py   → video/out/換我記得你.mp4
 """
 import subprocess
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import music
 
@@ -44,17 +46,19 @@ LINES = [
     ('V01', 1, 6.5, '小時候我生病，爸爸整晚沒睡'),
     ('V02', 7.5, 13, '他記得我每一次吃藥的時間'),
     ('V03', 15.5, 19.7, '現在，他卻常常忘了自己的'),
-    ('V03b', 21, 25.5, '爸爸：今天的藥……我吃過了嗎？'),
-    ('V04', 29, 31.9, '女兒：爸，藥吃了沒？'),
+    ('V03b', 21.6, 25.5, '爸爸：今天的藥……我吃過了嗎？'),
+    ('V04', 29.1, 31.9, '女兒：爸，藥吃了沒？'),
     ('V05', 33, 37, '爸爸：吃了啦，妳忙妳的'),
-    ('V06', 40, 44.5, '女兒：爸，以後讓它提醒你'),
+    ('V06', 39.75, 42.9, '女兒：爸，以後讓它提醒你'),
     ('V07', 49, 53, '時間到，它會提醒'),
     ('V08', 57.5, 61.5, '吃了，我就知道'),
-    ('V09', 78, 82.5, '女兒：爸，中午的藥還沒記錄，你還好嗎？'),
-    ('V10', 87.5, 91.5, '爸爸：……還好有妳'),
+    ('V09', 78.3, 82, '女兒：爸，中午的藥還沒記錄，你還好嗎？'),
+    ('V10', 87.9, 91.5, '爸爸：……還好有妳'),
     ('V11', 95, 99.5, '小時候，你記得我'),
     ('V12', 101, 107, '現在，換我記得你'),
 ]
+
+CLICK = 50.15    # 拇指按下藥盒按鈕的時間
 
 
 def font(size, bold=True):
@@ -150,6 +154,21 @@ def segment(shot):
     return None
 
 
+def click(path):
+    """按下藥盒按鈕的「喀」聲：按下與放開各一下。"""
+    sr = 44100
+    t = np.arange(int(sr * .05)) / sr
+    x = np.zeros(int(sr * 1.3))
+    rng = np.random.default_rng(1)
+    for at, f, g in ((0, 1900, .34), (.98, 2500, .16)):
+        n = int(at * sr)
+        x[n:n + len(t)] += g * (np.sin(2 * np.pi * f * t) * np.exp(-t * 190) + .5 * np.sin(2 * np.pi * 320 * t) * np.exp(-t * 90)
+                                + .5 * rng.standard_normal(len(t)) * np.exp(-t * 420))
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype('<i2').tobytes())
+
+
 def stamp(t):
     return f'{int(t // 3600)}:{int(t // 60) % 60:02d}:{t % 60:05.2f}'
 
@@ -163,6 +182,7 @@ def main():
         m = ex.submit((lambda _: None) if fresh else music.main, wav)
         used = [c for c in ex.map(segment, SHOTS) if c]
         m.result()
+    click(TMP / 'click.wav')
     (TMP / 'list.txt').write_text(''.join(f"file '{s[0]}.mp4'\n" for s in SHOTS))
     (TMP / 'sub.ass').write_text(
         f'[Script Info]\nPlayResX: {W}\nPlayResY: {H}\n[V4+ Styles]\n'
@@ -179,7 +199,10 @@ def main():
         fc.append(''.join(f'[v{i}]' for i in range(2, 2 + len(voices))) + f'amix={len(voices)}:normalize=0,apad=whole_dur=120,asplit[vo][key];'
                   '[1:a][key]sidechaincompress=threshold=0.012:ratio=9:attack=60:release=700[bg];[bg][vo]amix=2:normalize=0,')
     else:
-        fc.append('[1:a]')
+        fc.append('[1:a]anull,')
+    args += ['-i', TMP / 'click.wav']
+    k = 2 + len(voices)
+    fc[-1] = fc[-1].rstrip(',') + f"[mx];[{k}:a]aformat=channel_layouts=stereo,adelay={int(CLICK * 1000)}:all=1,apad=whole_dur=120[ck];[mx][ck]amix=2:normalize=0,"
     sub = str(TMP / 'sub.ass').replace('\\', '/').replace(':', '\\:')
     fc.append(f"alimiter=limit=0.85:level=false[a];[0:v]subtitles='{sub}',fade=in:0:20,fade=out:st=119:d=1[v]")
     out = OUT / '換我記得你.mp4'
