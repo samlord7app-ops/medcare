@@ -177,7 +177,7 @@ def main():
         fc.append(f'[{i}:a]aresample=44100,aformat=channel_layouts=stereo,adelay={int(a * 1000)}:all=1[v{i}];')
     if voices:
         fc.append(''.join(f'[v{i}]' for i in range(2, 2 + len(voices))) + f'amix={len(voices)}:normalize=0,apad=whole_dur=120,asplit[vo][key];'
-                  '[1:a][key]sidechaincompress=threshold=0.03:ratio=5:attack=80:release=600[bg];[bg][vo]amix=2:normalize=0,')
+                  '[1:a][key]sidechaincompress=threshold=0.012:ratio=9:attack=60:release=700[bg];[bg][vo]amix=2:normalize=0,')
     else:
         fc.append('[1:a]')
     sub = str(TMP / 'sub.ass').replace('\\', '/').replace(':', '\\:')
