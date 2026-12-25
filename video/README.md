@@ -8,7 +8,7 @@
 2. 照下表生成 14 段（橫式 16:9），檔名存成 `S01.mp4`…放進 `clips/`。
 3. 用手機橫拍 `P01`、`P02`、`P03` 三段真的藥盒，也放進 `clips/`。
 4. 旁白（選配）：手機錄音，存成 `V01.m4a`…放進 `voice/`，會自動對到秒數，音樂會自動變小聲。
-5. 購買或預購頁的 QR 碼存成 `qr.png`，放在這個資料夾。
+5. 購買或預購頁的 QR 碼存成 `qr.png`，放在這個資料夾；沒有這個檔案時，片尾顯示「敬請期待」。
 6. 執行 `python3 video/build.py`，成片在 `video/out/`。缺的片段會先用提示卡代替。
 
 需要 ffmpeg、Python 套件 numpy 和 Pillow、Noto Sans CJK 字型（Ubuntu：`apt-get install fonts-noto-cjk`）。
@@ -27,7 +27,7 @@
 | 檔名 | 影片中秒數 | 人物 | 提示詞（英文，直接貼） |
 |---|---|---|---|
 | S01 | 7 | YOUNG DAD | sits beside the bed of his feverish 6-year-old daughter late at night, gently placing a cool towel on her forehead, 1990s Taiwanese bedroom, one small bedside lamp |
-| S02 | 7 | YOUNG DAD | glances at a wall clock, then gently offers a spoonful of medicine to his 6-year-old daughter who sits up in bed under a blanket, 1990s Taiwanese bedroom at night |
+| S02 | 7 | YOUNG DAD | glances at a wall clock, then gently offers a small clear medicine cup of pale pink liquid medicine to his 6-year-old daughter who sits up in bed under a blanket, 1990s Taiwanese bedroom at night |
 | S03 | 6 | OLD DAD | sits alone at a small dining table in a quiet modest Taiwanese apartment, an empty chair opposite him, pale morning light |
 | S04 | 6 | OLD DAD | close-up of his wrinkled hand hovering over plain white paper medicine bags on a wooden table, hesitating, then his puzzled face as he tries to remember |
 | S05 | 6 | DAUGHTER | at a busy office desk, holding a phone to her ear, looking out of the window with quiet worry |

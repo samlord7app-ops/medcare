@@ -119,8 +119,8 @@ def endcard():
     if qr.exists():
         im.paste(Image.open(qr).convert('RGB').resize((250, 250), Image.NEAREST), (W // 2 - 125, 665))
     else:
-        d.rounded_rectangle((W // 2 - 125, 665, W // 2 + 125, 915), 16, outline=(150, 110, 80), width=4)
-        center(d, 790, 'QR 碼待補', font(34, False), (150, 110, 80))
+        d.rounded_rectangle((W // 2 - 210, 725, W // 2 + 210, 845), 60, fill=(150, 85, 45))
+        center(d, 785, '敬請期待', font(60), (255, 248, 236))
     center(d, 995, '人物畫面由 AI 生成｜本產品為生活提醒工具，不是醫療器材，用藥請遵照醫師、藥師指示', font(28, False), (110, 85, 65))
     return im
 
